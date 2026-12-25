@@ -1,0 +1,274 @@
+import fs from 'node:fs';
+import OpenAI from 'openai';
+import { z } from 'zod';
+import type { StoredSecrets } from '../config.js';
+import { redactSecrets } from '../security.js';
+
+export interface CostEstimate {
+  assetCount: number;
+  totalDurationSec: number;
+  estimatedCostCny: number;
+  isCustomPricing: boolean;
+  requiresConfirmation: boolean;
+  reason: string;
+}
+
+/**
+ * Built-in public reference pricing (CNY):
+ * ASR ~ 0.015 CNY/min, Vision keyframe ~ 0.012 CNY/frame (~1 frame per 5s).
+ */
+export function estimateIndexingCost(
+  assets: Array<{ durationMs: number; qualityFlag: string; indexStatus: string }>,
+  secrets: StoredSecrets,
+): CostEstimate {
+  const pending = assets.filter((a) => a.indexStatus !== 'done' && a.qualityFlag === 'ok');
+  const totalDurationSec = pending.reduce((sum, a) => sum + a.durationMs / 1000, 0);
+  const isCustomPricing = secrets.multimodalProvider === 'custom' || secrets.localAsrFallback;
+
+  let estimatedCostCny = 0;
+  if (!isCustomPricing) {
+    const minutes = totalDurationSec / 60;
+    const keyframes = Math.max(pending.length, Math.ceil(totalDurationSec / 5));
+    estimatedCostCny = Number((minutes * 0.015 + keyframes * 0.012).toFixed(2));
+  }
+
+  const exceedsDuration = totalDurationSec > 3 * 3600;
+  const exceedsCost = !isCustomPricing && estimatedCostCny > secrets.costAlertThresholdCny;
+  const requiresConfirmation = exceedsDuration || exceedsCost;
+
+  let reason = '';
+  if (exceedsDuration) {
+    reason = `待建库素材总时长 ${(totalDurationSec / 3600).toFixed(1)} 小时，超过 3 小时熔断阈值`;
+  } else if (exceedsCost) {
+    reason = `预估费用 ¥${estimatedCostCny.toFixed(2)}，超过单次提醒阈值 ¥${secrets.costAlertThresholdCny}`;
+  }
+
+  return {
+    assetCount: pending.length,
+    totalDurationSec,
+    estimatedCostCny,
+    isCustomPricing,
+    requiresConfirmation,
+    reason,
+  };
+}
+
+export class AiApiError extends Error {
+  readonly statusCode: number;
+  readonly serviceName: string;
+  constructor(serviceName: string, statusCode: number, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+    this.serviceName = serviceName;
+  }
+}
+
+function createOpenAIClient(apiKey: string, baseURL: string): OpenAI {
+  return new OpenAI({
+    apiKey,
+    baseURL,
+    timeout: 30000,
+    maxRetries: 0,
+  });
+}
+
+function classifyError(serviceName: string, err: unknown, rawSecrets: string[]): AiApiError {
+  const status = typeof err === 'object' && err !== null && 'status' in err ? Number((err as { status: unknown }).status) : 500;
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const safeMsg = redactSecrets(rawMsg, rawSecrets);
+  if (status === 401 || status === 403) {
+    return new AiApiError(serviceName, 401, `${serviceName} 鉴权失败（API Key 无效或已过期），请到「连接与目录设置」更换并测通。`);
+  }
+  if (status === 429) {
+    return new AiApiError(serviceName, 429, `${serviceName} 触发限流或余额不足，已暂停剩余队列，请检查额度后重试。`);
+  }
+  return new AiApiError(serviceName, status || 500, `${serviceName} 调用异常：${safeMsg}`);
+}
+
+export async function testDirectorConnection(secrets: StoredSecrets): Promise<{ ok: boolean; message: string }> {
+  if (!secrets.directorApiKey) {
+    return { ok: false, message: '请先填入 AI 导演 API Key' };
+  }
+  try {
+    const client = createOpenAIClient(secrets.directorApiKey, secrets.directorBaseUrl);
+    const res = await client.chat.completions.create({
+      model: secrets.directorModel || 'deepseek-chat',
+      messages: [{ role: 'user', content: '回复OK' }],
+      max_tokens: 8,
+    });
+    const txt = res.choices[0]?.message?.content ?? '';
+    return { ok: true, message: `已测通 · ${secrets.directorProvider === 'deepseek' ? 'DeepSeek' : '自定义导演模型'}正常可用${txt ? '' : ''}` };
+  } catch (err) {
+    const ae = classifyError('AI 导演模型', err, [secrets.directorApiKey]);
+    return { ok: false, message: ae.message };
+  }
+}
+
+export async function testMultimodalConnection(secrets: StoredSecrets): Promise<{ ok: boolean; message: string }> {
+  if (!secrets.multimodalApiKey) {
+    return { ok: false, message: '请先填入多模态听看 API Key' };
+  }
+  try {
+    const client = createOpenAIClient(secrets.multimodalApiKey, secrets.multimodalBaseUrl);
+    await client.chat.completions.create({
+      model: secrets.multimodalVlModel || 'qwen-vl-max-latest',
+      messages: [{ role: 'user', content: 'ping' }],
+      max_tokens: 8,
+    });
+    return { ok: true, message: `已测通 · ${secrets.multimodalProvider === 'dashscope' ? '阿里云百炼' : secrets.multimodalProvider === 'doubao' ? '火山引擎豆包' : '自定义多模态'}正常可用` };
+  } catch (err) {
+    const ae = classifyError('多模态听看服务', err, [secrets.multimodalApiKey]);
+    return { ok: false, message: ae.message };
+  }
+}
+
+export interface AsrSegmentResult {
+  startMs: number;
+  endMs: number;
+  text: string;
+  words: Array<{ word: string; startMs: number; endMs: number }>;
+  isSilence: boolean;
+}
+
+/**
+ * Direct binary/multipart audio upload ASR (no external OSS or public URL required!).
+ */
+export async function transcribeAudioDirect(
+  audioPath: string,
+  durationMs: number,
+  secrets: StoredSecrets,
+): Promise<AsrSegmentResult[]> {
+  if (!secrets.multimodalApiKey) {
+    throw new AiApiError('语音转写服务', 401, '未配置多模态 API Key');
+  }
+  const client = createOpenAIClient(secrets.multimodalApiKey, secrets.multimodalBaseUrl);
+  try {
+    const res = await client.audio.transcriptions.create({
+      file: fs.createReadStream(audioPath),
+      model: secrets.multimodalAsrModel || 'paraformer-v2',
+      response_format: 'verbose_json',
+    } as Parameters<typeof client.audio.transcriptions.create>[0]);
+
+    const parsed = res as unknown as {
+      text?: string;
+      segments?: Array<{ start?: number; end?: number; text?: string; words?: Array<{ word?: string; start?: number; end?: number }> }>;
+      words?: Array<{ word?: string; start?: number; end?: number }>;
+    };
+
+    const rawSegments = parsed.segments ?? [];
+    if (rawSegments.length === 0) {
+      const fullText = (parsed.text ?? '').trim();
+      if (!fullText) return [];
+      return [{
+        startMs: 0,
+        endMs: durationMs,
+        text: fullText,
+        words: (parsed.words ?? []).map((w) => ({
+          word: String(w.word ?? ''),
+          startMs: Math.round(Number(w.start ?? 0) * 1000),
+          endMs: Math.round(Number(w.end ?? 0) * 1000),
+        })),
+        isSilence: false,
+      }];
+    }
+
+    const out: AsrSegmentResult[] = [];
+    let prevEndMs = 0;
+    for (const seg of rawSegments) {
+      const startMs = Math.max(0, Math.round(Number(seg.start ?? 0) * 1000));
+      const endMs = Math.max(startMs + 200, Math.round(Number(seg.end ?? (startMs / 1000 + 2)) * 1000));
+      if (startMs - prevEndMs > 1500) {
+        out.push({ startMs: prevEndMs, endMs: startMs, text: '', words: [], isSilence: true });
+      }
+      const words = (seg.words ?? []).map((w) => ({
+        word: String(w.word ?? ''),
+        startMs: Math.round(Number(w.start ?? startMs / 1000) * 1000),
+        endMs: Math.round(Number(w.end ?? endMs / 1000) * 1000),
+      }));
+      out.push({ startMs, endMs, text: String(seg.text ?? '').trim(), words, isSilence: false });
+      prevEndMs = endMs;
+    }
+    return out;
+  } catch (err) {
+    throw classifyError('语音转写服务', err, [secrets.multimodalApiKey]);
+  }
+}
+
+const VisualTagSchema = z.object({
+  description: z.string().default('旅拍画面'),
+  sceneType: z.string().default('风景'),
+  subject: z.string().default('旅途见闻'),
+  aestheticTier: z.enum(['high', 'mid', 'low']).default('mid'),
+  hasFace: z.boolean().default(false),
+  faceCenterX: z.number().min(0).max(1).default(0.5),
+  faceCenterY: z.number().min(0).max(1).default(0.45),
+});
+
+export type VisualTagResult = z.infer<typeof VisualTagSchema>;
+
+export async function analyzeKeyframeBase64(
+  jpgPath: string,
+  filename: string,
+  secrets: StoredSecrets,
+): Promise<VisualTagResult> {
+  if (!secrets.multimodalApiKey) {
+    throw new AiApiError('视觉打标服务', 401, '未配置多模态 API Key');
+  }
+  const b64 = fs.readFileSync(jpgPath).toString('base64');
+  const client = createOpenAIClient(secrets.multimodalApiKey, secrets.multimodalBaseUrl);
+  try {
+    const res = await client.chat.completions.create({
+      model: secrets.multimodalVlModel || 'qwen-vl-max-latest',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `请分析这张旅拍视频关键帧（文件名：${filename}），仅返回合法 JSON：{"description":"20字内中文画面描述","sceneType":"风景/美食/人物/街景/交通","subject":"核心主体","aestheticTier":"high|mid|low","hasFace":true|false,"faceCenterX":0.0到1.0,"faceCenterY":0.0到1.0}`,
+            },
+            {
+              type: 'image_url',
+              image_url: { url: `data:image/jpeg;base64,${b64}` },
+            },
+          ],
+        },
+      ],
+      max_tokens: 240,
+    });
+    const text = res.choices[0]?.message?.content ?? '{}';
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : '{}') as unknown;
+    return VisualTagSchema.parse(parsed);
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      return VisualTagSchema.parse({});
+    }
+    throw classifyError('视觉打标服务', err, [secrets.multimodalApiKey]);
+  }
+}
+
+export async function callDirectorLlmJson(
+  systemPrompt: string,
+  userPrompt: string,
+  secrets: StoredSecrets,
+): Promise<string> {
+  if (!secrets.directorApiKey) {
+    throw new AiApiError('AI 导演模型', 401, '未配置 AI 导演 API Key');
+  }
+  const client = createOpenAIClient(secrets.directorApiKey, secrets.directorBaseUrl);
+  try {
+    const res = await client.chat.completions.create({
+      model: secrets.directorModel || 'deepseek-chat',
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      temperature: 0.4,
+      max_tokens: 2400,
+    });
+    return res.choices[0]?.message?.content ?? '';
+  } catch (err) {
+    throw classifyError('AI 导演模型', err, [secrets.directorApiKey]);
+  }
+}

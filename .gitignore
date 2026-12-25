@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.preview-data/
+.test-data/
+*.log
+.DS_Store
+.env
+.env.*
+secrets.json
