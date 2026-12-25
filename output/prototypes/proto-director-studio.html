@@ -133,6 +133,7 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
+      white-space: nowrap;
       cursor: pointer;
     }
 
@@ -148,6 +149,7 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
+      white-space: nowrap;
       cursor: pointer;
     }
 
@@ -891,7 +893,11 @@
     body.mobile-sim .darkroom-dock { display: flex; }
     body.mobile-sim .refine-body { padding-bottom: 84px; }
     body.mobile-sim .phone-frame { width: 210px; }
-    body.mobile-sim .version-tabs { display: none; }
+    body.mobile-sim .version-tabs,
+    body.mobile-sim .app-header .meta-dot { display: none; }
+    body.mobile-sim .app-header { padding: 0 12px; }
+    body.mobile-sim .proto-bar { flex-wrap: wrap; padding: 8px 12px; }
+    body.mobile-sim .seg-btn { white-space: nowrap; }
 
     .hidden { display: none !important; }
   </style>
