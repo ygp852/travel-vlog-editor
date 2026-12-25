@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>创作专辑广场与首次引导 · 核心原型</title>
+  <link rel="stylesheet" href="../tokens.css" />
+  <style>
+    body {
+      min-height: 100vh;
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+    }
+
+    .topbar {
+      height: 60px;
+      padding: 0 28px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-struct);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      background: var(--accent-solid);
+      color: var(--accent-on);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn-ghost {
+      height: 36px;
+      padding: 0 14px;
+      border-radius: var(--r-inner);
+      border: 1px solid var(--border-struct);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .btn-primary {
+      height: 36px;
+      padding: 0 16px;
+      border-radius: var(--r-inner);
+      border: none;
+      background: var(--accent-solid);
+      color: var(--accent-on);
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 28px 24px 48px;
+    }
+
+    .page-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      margin-bottom: 22px;
+      gap: 16px;
+    }
+
+    .page-head h1 {
+      margin: 0;
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    .storage-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-struct);
+      padding: 7px 12px;
+      border-radius: var(--r-pill);
+    }
+
+    /* 专辑网格：每卡严格 <=3 层信息，无药丸轰炸 */
+    .album-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 18px;
+    }
+
+    .album-card {
+      background: var(--bg-surface);
+      border-radius: var(--r-outer);
+      padding: 10px;
+      border: 1px solid var(--border-struct);
+      box-shadow: var(--shadow-card);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      text-decoration: none;
+      color: inherit;
+    }
+
+    .album-cover {
+      height: 164px;
+      border-radius: var(--r-inner);
+      border: 1px solid var(--border-media-inner);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      padding: 10px 12px;
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .album-body {
+      padding: 0 6px 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .album-row1 {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .album-name {
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .album-count {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      font-weight: 600;
+    }
+
+    .album-summary {
+      font-size: 13px;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .album-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--ink-muted);
+      padding-top: 4px;
+    }
+
+    .status-dot {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+    }
+
+    .status-dot i {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    /* 首次配置/渐进披露设置抽屉（零开发者表单味） */
+    .drawer-mask {
+      position: fixed;
+      inset: 0;
+      background: rgba(17, 20, 24, 0.34);
+      backdrop-filter: blur(3px);
+      display: flex;
+      justify-content: flex-end;
+      z-index: 60;
+    }
+
+    .drawer {
+      width: min(460px, 100vw);
+      height: 100%;
+      background: var(--bg-surface);
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      overflow-y: auto;
+      box-shadow: var(--shadow-float);
+    }
+
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .drawer-head h2 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 800;
+    }
+
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .field-label {
+      font-size: 13px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .field-link {
+      font-size: 12px;
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    .input-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    .text-input {
+      flex: 1;
+      height: 40px;
+      padding: 0 12px;
+      border-radius: var(--r-inner);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-size: 13.5px;
+    }
+
+    .provider-cards {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .provider-card {
+      padding: 10px 12px;
+      border-radius: var(--r-mid);
+      border: 1.5px solid var(--border-struct);
+      background: var(--bg-canvas);
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .provider-card.selected {
+      border-color: var(--accent-solid);
+      background: var(--accent-soft);
+    }
+
+    .provider-card strong { display: block; font-size: 13.5px; margin-bottom: 2px; }
+    .provider-card span { font-size: 12px; color: var(--ink-secondary); }
+
+    .test-ok {
+      font-size: 12.5px;
+      color: var(--signal-ok);
+      font-weight: 600;
+    }
+
+    details {
+      border-top: 1px solid var(--border-struct);
+      padding-top: 12px;
+      font-size: 13px;
+      color: var(--ink-secondary);
+    }
+
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect width="15" height="14" x="1" y="5" rx="2" ry="2"/></svg>
+      </span>
+      旅拍 AI 导演
+    </div>
+    <div class="top-actions">
+      <button class="btn-ghost pressable" onclick="toggleDrawer(true)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        连接与目录设置
+      </button>
+      <button class="btn-primary pressable" onclick="location.href='proto-director-studio.html'">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" x2="12" y1="5" y2="19"/><line x1="5" x2="19" y1="12" y2="12"/></svg>
+        新建创作专辑
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="page-head">
+      <h1>创作专辑</h1>
+      <div class="storage-pill">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 18h.01"/><path d="M10 18h.01"/><path d="M2 14l2.7-7.4A2 2 0 0 1 6.6 5h10.8a2 2 0 0 1 1.9 1.6L22 14"/></svg>
+        <span>数据盘：/Volumes/TravelSSD/VlogData</span>
+      </div>
+    </div>
+
+    <div class="album-grid">
+      <a class="album-card pressable" href="proto-director-studio.html">
+        <div class="album-cover" style="background:linear-gradient(150deg,#1d3240 0%,#496e7d 45%,#d99352 100%);">
+          <span>手机 + 大疆 Action</span>
+          <span class="tabular-nums">1 小时 42 分</span>
+        </div>
+        <div class="album-body">
+          <div class="album-row1">
+            <span class="album-name">川西新都桥 · Day 3</span>
+            <span class="album-count tabular-nums">118 条</span>
+          </div>
+          <div class="album-summary">鱼子西日落金山、山顶强风口播、下山牦牛肉汤锅</div>
+          <div class="album-meta">
+            <span class="status-dot"><i style="background:var(--signal-ok);"></i>已建库 · 2 份草稿</span>
+            <span class="tabular-nums">保留率 78%</span>
+          </div>
+        </div>
+      </a>
+
+      <a class="album-card pressable" href="proto-director-studio.html">
+        <div class="album-cover" style="background:linear-gradient(150deg,#2c3c36 0%,#4c7366 55%,#c29963 100%);">
+          <span>安卓手机直拍</span>
+          <span class="tabular-nums">54 分钟</span>
+        </div>
+        <div class="album-body">
+          <div class="album-row1">
+            <span class="album-name">成都玉林巷子探店节目</span>
+            <span class="album-count tabular-nums">64 条</span>
+          </div>
+          <div class="album-summary">三家社区咖啡馆与老字号串串实测点评</div>
+          <div class="album-meta">
+            <span class="status-dot"><i style="background:var(--accent-solid);"></i>已导出 1 条成片</span>
+            <span class="tabular-nums">耗时 18 分钟</span>
+          </div>
+        </div>
+      </a>
+
+      <div class="album-card pressable" onclick="toggleDrawer(true)">
+        <div class="album-cover" style="background:linear-gradient(150deg,#26374a 0%,#3a668a 55%,#7ca6c4 100%);">
+          <span>大疆 Action SD 卡</span>
+          <span class="tabular-nums">1 小时 18 分</span>
+        </div>
+        <div class="album-body">
+          <div class="album-row1">
+            <span class="album-name">大理洱海西岸骑行</span>
+            <span class="album-count tabular-nums">92 条</span>
+          </div>
+          <div class="album-summary">正在智能建库：语音转写 68 / 92，已自动筛除 14 条手抖废片</div>
+          <div class="album-meta">
+            <span class="status-dot"><i style="background:var(--signal-broll);"></i>建库中 74%</span>
+            <span class="tabular-nums">约剩 2 分钟</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 首次配置与渐进披露设置抽屉（默认收起，支持 ?drawer=1 直达） -->
+  <div class="drawer-mask hidden" id="setupDrawer">
+    <aside class="drawer">
+      <div class="drawer-head">
+        <h2>连接与目录设置</h2>
+        <button class="btn-ghost pressable" onclick="toggleDrawer(false)">完成</button>
+      </div>
+
+      <div class="field-group">
+        <div class="field-label">
+          <span>数据存储根目录</span>
+          <span style="font-size:12px; color:var(--ink-muted); font-weight:500;">换机直接带走此目录</span>
+        </div>
+        <div class="input-row">
+          <input class="text-input" value="/Volumes/TravelSSD/VlogData" />
+          <button class="btn-ghost pressable">选择目录</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <div class="field-label">
+          <span>AI 导演账号</span>
+          <a class="field-link" href="#">获取 DeepSeek Key ↗</a>
+        </div>
+        <div class="input-row">
+          <input class="text-input" type="password" value="sk-xxxxxxxxxxxxxxxx9f2a" />
+          <button class="btn-ghost pressable" onclick="document.getElementById('dsStatus').textContent='已测通 · DeepSeek 正常可用'">测试连接</button>
+        </div>
+        <div class="test-ok" id="dsStatus">已测通 · DeepSeek 正常可用</div>
+      </div>
+
+      <div class="field-group">
+        <div class="field-label">
+          <span>听与看多模态账号</span>
+          <a class="field-link" href="#">开通阿里云百炼 ↗</a>
+        </div>
+        <div class="provider-cards">
+          <button class="provider-card selected pressable">
+            <strong>阿里云百炼</strong>
+            <span>一账号同时管听与看</span>
+          </button>
+          <button class="provider-card pressable">
+            <strong>火山引擎豆包</strong>
+            <span>国内直连按量计费</span>
+          </button>
+        </div>
+        <div class="input-row">
+          <input class="text-input" placeholder="粘贴 API Key 后点测试连接" />
+          <button class="btn-ghost pressable">测试连接</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <div class="field-label">
+          <span>同 Wi-Fi 手机访问</span>
+          <span style="font-size:12px; color:var(--signal-ok); font-weight:600;">已开启 · 需口令访问</span>
+        </div>
+        <div class="input-row">
+          <input class="text-input tabular-nums" value="访问口令：839204" readonly />
+          <button class="btn-ghost pressable">手机二维码</button>
+        </div>
+      </div>
+
+      <details>
+        <summary>高级选项</summary>
+        <div style="margin-top:12px; display:flex; flex-direction:column; gap:10px;">
+          <div class="input-row">
+            <input class="text-input" value="单次建库费用提醒：10 元" />
+          </div>
+          <div class="input-row">
+            <input class="text-input" placeholder="Mac 剪映专业版草稿目录" />
+          </div>
+        </div>
+      </details>
+    </aside>
+  </div>
+
+  <script>
+    function toggleDrawer(open) {
+      document.getElementById('setupDrawer').classList.toggle('hidden', !open);
+    }
+    if (new URLSearchParams(location.search).get('drawer') === '1') toggleDrawer(true);
+  </script>
+</body>
+</html>

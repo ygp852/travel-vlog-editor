@@ -1,0 +1,1260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>旅拍 AI 导演与极简精修台 · 核心工作台原型</title>
+  <link rel="stylesheet" href="../tokens.css" />
+  <style>
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+    }
+
+    /* 顶部极克制原型切换条（仅原型拍板用） */
+    .proto-bar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 20px;
+      background: var(--bg-sunken);
+      border-bottom: 1px solid var(--border-struct);
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    .proto-bar-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .seg-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-secondary);
+      padding: 5px 11px;
+      border-radius: var(--r-inner);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .seg-btn.active {
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      border-color: var(--border-struct);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+
+    /* 应用顶栏：<= 2 个主操作，其余收进菜单 */
+    .app-header {
+      height: 56px;
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border-struct);
+      background: var(--bg-surface);
+    }
+
+    .crumb {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .icon-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--r-inner);
+      border: 1px solid var(--border-struct);
+      background: var(--bg-surface);
+      color: var(--ink-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .album-title {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .version-tabs {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      padding: 3px;
+      border-radius: 10px;
+      gap: 2px;
+    }
+
+    .version-tab {
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+
+    .version-tab.active {
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.07);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn-ghost {
+      height: 36px;
+      padding: 0 12px;
+      border-radius: var(--r-inner);
+      border: 1px solid var(--border-struct);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .btn-primary {
+      height: 36px;
+      padding: 0 16px;
+      border-radius: var(--r-inner);
+      border: none;
+      background: var(--accent-solid);
+      color: var(--accent-on);
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .btn-primary:hover { background: var(--accent-solid-hover); }
+
+    /* ============================================================
+       方案 A：浅色三栏均衡导演台（语音流 | 监视器 | 极简精修）
+       ============================================================ */
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 330px minmax(340px, 420px) 1fr;
+      gap: 16px;
+      padding: 16px 20px 20px;
+      max-width: 1520px;
+      width: 100%;
+      margin: 0 auto;
+      min-height: calc(100vh - 96px);
+    }
+
+    /* 方案 B：暗房审片优先布局（左大监视器+横向胶片带 | 右侧语音与精修整合） */
+    [data-theme="darkroom"] .workspace {
+      grid-template-columns: minmax(460px, 1.05fr) 1fr;
+    }
+
+    .panel {
+      background: var(--bg-surface);
+      border-radius: var(--r-outer);
+      box-shadow: var(--shadow-card);
+      border: 1px solid var(--border-struct);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      min-height: 0;
+    }
+
+    /* 左侧：语音导演面板 */
+    .director-panel {
+      position: relative;
+    }
+
+    [data-theme="darkroom"] .director-panel {
+      display: none;
+    }
+
+    .panel-head {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border-struct);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .panel-title {
+      font-size: 14px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .meta-dot {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--ink-muted);
+      font-weight: 500;
+    }
+
+    .meta-dot i {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--signal-ok);
+      display: inline-block;
+    }
+
+    .chat-stream {
+      flex: 1;
+      padding: 14px 14px 96px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+    }
+
+    .msg {
+      font-size: 13.5px;
+      line-height: 1.55;
+      padding: 10px 12px;
+      border-radius: var(--r-mid);
+    }
+
+    .msg.user {
+      background: var(--accent-soft);
+      color: var(--ink-primary);
+      align-self: flex-end;
+      max-width: 92%;
+      border-bottom-right-radius: 4px;
+    }
+
+    .msg.ai {
+      background: var(--bg-subtle);
+      color: var(--ink-primary);
+      align-self: flex-start;
+      max-width: 96%;
+      border-bottom-left-radius: 4px;
+    }
+
+    .msg-meta {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    /* 改动摘要确认卡：流内展示，不顶替底部悬浮语音舱 */
+    .diff-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--r-mid);
+      padding: 12px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+    }
+
+    .diff-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+
+    .diff-list {
+      list-style: none;
+      padding: 0;
+      margin: 0 0 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+    }
+
+    .diff-warn {
+      font-size: 12px;
+      color: var(--signal-broll);
+      background: var(--signal-broll-soft);
+      padding: 6px 8px;
+      border-radius: 6px;
+      margin-bottom: 10px;
+    }
+
+    .diff-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn-sm-solid {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 7px;
+      border: none;
+      background: var(--accent-solid);
+      color: var(--accent-on);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-sm-text {
+      height: 30px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: var(--ink-muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* 唯一设计签名之二：底部悬浮语音导演舱 */
+    .voice-dock-wrap {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: 12px;
+      background: var(--bg-floating);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      padding: 8px;
+      box-shadow: var(--shadow-float);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .voice-hold-btn {
+      flex: 1;
+      height: 44px;
+      border-radius: var(--r-inner);
+      border: none;
+      background: var(--accent-solid);
+      color: var(--accent-on);
+      font-size: 13.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+
+    .voice-hold-btn.recording {
+      background: var(--signal-record);
+      color: #ffffff;
+    }
+
+    .kbd-toggle {
+      width: 44px;
+      height: 44px;
+      border-radius: var(--r-inner);
+      border: 1px solid var(--border-struct);
+      background: var(--bg-surface);
+      color: var(--ink-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    /* 中央：视频号真实取景监视器（唯一设计签名之一） */
+    .monitor-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 16px;
+      background: var(--bg-surface);
+      border-radius: var(--r-outer);
+      border: 1px solid var(--border-struct);
+      box-shadow: var(--shadow-card);
+    }
+
+    [data-theme="darkroom"] .monitor-col {
+      background: var(--bg-sunken);
+    }
+
+    .monitor-top {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+    }
+
+    .ratio-switch {
+      display: inline-flex;
+      gap: 4px;
+      background: var(--bg-subtle);
+      padding: 3px;
+      border-radius: 8px;
+    }
+
+    .ratio-btn {
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    .ratio-btn.active {
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+    }
+
+    .phone-frame {
+      position: relative;
+      width: 282px;
+      aspect-ratio: 9 / 16;
+      border-radius: 20px;
+      overflow: hidden;
+      background: linear-gradient(160deg, #1d3240 0%, #3a5c6c 38%, #d4965b 76%, #231f20 100%);
+      box-shadow: var(--shadow-monitor);
+      border: 1px solid var(--border-media-inner);
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      transition: width var(--dur-mid) var(--ease-out), aspect-ratio var(--dur-mid) var(--ease-out);
+    }
+
+    .phone-frame.landscape {
+      width: 100%;
+      max-width: 440px;
+      aspect-ratio: 16 / 9;
+      border-radius: 14px;
+    }
+
+    /* 模拟川西鱼子西日落山脊画面（无外部图片依赖） */
+    .scene-art {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    /* 若隐若现的微信视频号防遮挡安全区参考线 */
+    .safe-guide-right {
+      position: absolute;
+      right: 10px;
+      bottom: 84px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      opacity: 0.34;
+      pointer-events: none;
+    }
+
+    .safe-guide-right span {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 1.5px dashed #ffffff;
+    }
+
+    .safe-guide-bottom {
+      position: absolute;
+      left: 12px;
+      right: 54px;
+      bottom: 14px;
+      height: 46px;
+      border: 1px dashed rgba(255, 255, 255, 0.30);
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      padding-left: 10px;
+      font-size: 10.5px;
+      color: rgba(255, 255, 255, 0.55);
+      pointer-events: none;
+    }
+
+    .subtitle-overlay {
+      position: relative;
+      z-index: 2;
+      margin: 0 46px 104px 16px;
+      text-align: center;
+      color: #ffffff;
+      font-size: 14.5px;
+      font-weight: 700;
+      line-height: 1.4;
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.75);
+      background: rgba(17, 20, 24, 0.42);
+      padding: 6px 10px;
+      border-radius: 8px;
+      backdrop-filter: blur(4px);
+    }
+
+    .phone-frame.landscape .subtitle-overlay {
+      margin: 0 28px 18px 28px;
+    }
+
+    .phone-frame.landscape .safe-guide-right,
+    .phone-frame.landscape .safe-guide-bottom {
+      display: none;
+    }
+
+    .broll-pill-live {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      z-index: 2;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: rgba(17, 20, 24, 0.62);
+      color: #f7c57c;
+      backdrop-filter: blur(6px);
+    }
+
+    /* 播放与双模配乐控制区 */
+    .player-controls {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .scrubber-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .play-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: none;
+      background: var(--ink-primary);
+      color: var(--bg-surface);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .progress-track {
+      flex: 1;
+      height: 5px;
+      border-radius: 99px;
+      background: var(--bg-subtle);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      width: 38%;
+      height: 100%;
+      background: var(--accent-solid);
+      border-radius: 99px;
+    }
+
+    .time-readout {
+      font-size: 12px;
+      color: var(--ink-secondary);
+      font-weight: 600;
+    }
+
+    .audio-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: var(--r-mid);
+      background: var(--bg-subtle);
+      font-size: 12.5px;
+      min-width: 0;
+    }
+
+    .audio-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--ink-secondary);
+      min-width: 0;
+      flex: 1;
+    }
+
+    .audio-meta span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .audio-mode-btn {
+      border: none;
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      padding: 5px 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    }
+
+    /* 方案 B 专用底部横向胶片带 */
+    .filmstrip {
+      display: none;
+      width: 100%;
+      gap: 8px;
+      overflow-x: auto;
+      padding-top: 4px;
+    }
+
+    [data-theme="darkroom"] .filmstrip {
+      display: flex;
+    }
+
+    .film-thumb {
+      min-width: 96px;
+      height: 56px;
+      border-radius: 8px;
+      border: 1.5px solid var(--border-struct);
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #ffffff;
+      cursor: pointer;
+    }
+
+    .film-thumb.active {
+      border-color: var(--accent-solid);
+    }
+
+    /* 右侧：极简精修台（文稿删字 + 分镜双层卡片） */
+    .refine-panel {
+      position: relative;
+    }
+
+    .refine-tabs {
+      display: inline-flex;
+      gap: 4px;
+      background: var(--bg-subtle);
+      padding: 3px;
+      border-radius: 9px;
+    }
+
+    .refine-tab {
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 14px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+
+    .refine-tab.active {
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+
+    .refine-body {
+      flex: 1;
+      padding: 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    [data-theme="darkroom"] .refine-body {
+      padding-bottom: 90px;
+    }
+
+    /* 文稿删字段落：镜子减法，非播放段去外框仅保留细线区隔，零卡片套卡片 */
+    .script-block {
+      padding: 12px 14px;
+      border-radius: var(--r-mid);
+      border: 1px solid transparent;
+      border-bottom-color: var(--border-struct);
+      background: transparent;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .script-block.active-play {
+      background: var(--bg-canvas);
+      border-color: var(--accent-solid);
+      box-shadow: 0 0 0 3px var(--focus-ring);
+    }
+
+    .script-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    .broll-attach {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--signal-broll);
+      background: var(--signal-broll-soft);
+      padding: 3px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      border: none;
+    }
+
+    .script-text {
+      font-size: 15px;
+      line-height: 1.68;
+      color: var(--ink-primary);
+    }
+
+    .clause {
+      padding: 1px 3px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: background-color 120ms var(--ease-out);
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .clause:hover { background: var(--accent-soft); }
+    }
+
+    .clause.struck {
+      text-decoration: line-through;
+      color: var(--ink-muted);
+      opacity: 0.55;
+    }
+
+    .silence-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      background: var(--bg-subtle);
+      padding: 1px 7px;
+      border-radius: 5px;
+      margin: 0 3px;
+      cursor: pointer;
+    }
+
+    /* 分镜卡片视图（<=3层信息，双层盖画面清晰分离） */
+    .shot-card {
+      padding: 10px;
+      border-radius: var(--r-outer);
+      border: 1px solid var(--border-struct);
+      background: var(--bg-surface);
+      display: grid;
+      grid-template-columns: 104px 1fr;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .shot-thumb {
+      width: 104px;
+      height: 70px;
+      border-radius: var(--r-inner);
+      border: 1px solid var(--border-media-inner);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: flex-end;
+      padding: 5px 6px;
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .shot-info {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .shot-row1 {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .shot-title {
+      font-size: 14px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .shot-dur {
+      font-size: 12px;
+      color: var(--ink-muted);
+      font-weight: 600;
+    }
+
+    .shot-sub {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .shot-ops {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .op-link {
+      border: 1px solid var(--border-struct);
+      background: var(--bg-subtle);
+      color: var(--ink-primary);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    /* 方案 B 右侧集成底部悬浮语音舱 */
+    .darkroom-dock {
+      display: none;
+    }
+
+    [data-theme="darkroom"] .darkroom-dock {
+      display: flex;
+    }
+
+    /* 手机模拟视口（供肉眼检视手机端触屏布局） */
+    body.mobile-sim .workspace {
+      max-width: 412px;
+      grid-template-columns: 1fr !important;
+      padding: 12px;
+      gap: 12px;
+    }
+
+    body.mobile-sim .director-panel { display: none; }
+    body.mobile-sim .darkroom-dock { display: flex; }
+    body.mobile-sim .refine-body { padding-bottom: 84px; }
+    body.mobile-sim .phone-frame { width: 210px; }
+    body.mobile-sim .version-tabs { display: none; }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <!-- 原型双方案与视口切换条 -->
+  <div class="proto-bar">
+    <div class="proto-bar-group">
+      <span>核心方向原型（抛弃式）</span>
+      <button class="seg-btn active pressable" id="btnThemeA" onclick="setTheme('light')">方案 A · 浅色导演台（推荐）</button>
+      <button class="seg-btn pressable" id="btnThemeB" onclick="setTheme('darkroom')">方案 B · 暗房审片室</button>
+    </div>
+    <div class="proto-bar-group">
+      <button class="seg-btn active pressable" id="btnDesktop" onclick="setViewport('desktop')">电脑宽屏</button>
+      <button class="seg-btn pressable" id="btnMobile" onclick="setViewport('mobile')">安卓手机竖屏</button>
+    </div>
+  </div>
+
+  <!-- 应用顶栏 -->
+  <header class="app-header">
+    <div class="crumb">
+      <button class="icon-btn pressable" title="返回专辑列表" onclick="location.href='proto-albums-onboarding.html'">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <span class="album-title">川西新都桥 · Day 3</span>
+      <span class="meta-dot"><i></i>已建库 118 条素材</span>
+    </div>
+
+    <div class="version-tabs" role="tablist">
+      <button class="version-tab active pressable" onclick="switchDuration(this, '05:42')">5 分钟 Vlog 版</button>
+      <button class="version-tab pressable" onclick="switchDuration(this, '00:38')">38 秒短视频版</button>
+    </div>
+
+    <div class="header-actions">
+      <button class="btn-ghost pressable" title="撤销上一版改稿">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
+        撤销
+      </button>
+      <button class="btn-primary pressable" onclick="alert('V1 将按定稿毫秒级时间戳从原片套底导出 1080p 恒定 30fps 视频号成片')">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+        导出成片
+      </button>
+    </div>
+  </header>
+
+  <!-- 核心工作区 -->
+  <main class="workspace">
+    <!-- 左侧：语音导演对话流（方案 A 常驻） -->
+    <section class="panel director-panel">
+      <div class="panel-head">
+        <div class="panel-title">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+          AI 导演
+        </div>
+        <span class="meta-dot tabular-nums">v3 · 保留率 78%</span>
+      </div>
+
+      <div class="chat-stream">
+        <div class="msg user">
+          <div class="msg-meta">语音指令 · 19:24</div>
+          帮我剪一条 5 分钟左右的鱼子西日落 Vlog，轻松真实一点。开头直接放我在山顶被大风吹懵那段，后面切日照金山和下山吃牦牛肉火锅。
+        </div>
+
+        <div class="msg ai">
+          <div class="msg-meta">导演初稿已生成 · 18 秒</div>
+          已从 118 条素材里挑出 14 段核心镜头（踢掉了 23 条手抖废片）：先用山顶强风反差开场，中段穿插大疆 Action 拍的云层散开空镜，最后以火锅热气收尾。
+        </div>
+
+        <div class="msg user">
+          <div class="msg-meta">语音改稿 · 19:27</div>
+          前面等云散那段有点拖沓，砍掉一半，顺便把第 3 段盖画面换一个更稳的雪山全景。
+        </div>
+
+        <div class="diff-card" id="diffCard">
+          <div class="diff-head">
+            <span>本轮改动摘要</span>
+            <span class="tabular-nums" style="color: var(--accent);">06:15 → 05:42</span>
+          </div>
+          <ul class="diff-list">
+            <li>• 精简第 2 段等云口播，删减 28 秒重复铺垫</li>
+            <li>• 第 3 段盖画面替换为「DJI_0084 · 鱼子西日照金山全景」</li>
+          </ul>
+          <div class="diff-warn">注意：第 2 段包含你刚手工修正的字幕错别字，确认应用后将自动为你保留旧版快照。</div>
+          <div class="diff-actions">
+            <button class="btn-sm-solid pressable" onclick="document.getElementById('diffCard').style.opacity='0.65'">确认应用改动</button>
+            <button class="btn-sm-text pressable" onclick="document.getElementById('diffCard').classList.add('hidden')">保留旧版</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="voice-dock-wrap">
+        <button class="voice-hold-btn pressable" id="voiceBtnA" onclick="toggleVoice(this)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+          <span>按住说话，告诉导演怎么改</span>
+        </button>
+        <button class="kbd-toggle pressable" title="切换打字输入">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.001"/><path d="M10 8h.001"/><path d="M14 8h.001"/><path d="M18 8h.001"/><path d="M8 12h.001"/><path d="M12 12h.001"/><path d="M16 12h.001"/><path d="M7 16h10"/></svg>
+        </button>
+      </div>
+    </section>
+
+    <!-- 中央：视频号真实取景监视器 -->
+    <section class="monitor-col">
+      <div class="monitor-top">
+        <span style="font-weight: 600;">成片监视器</span>
+        <div class="ratio-switch">
+          <button class="ratio-btn active pressable" onclick="setRatio(this, 'portrait')">9:16 竖屏</button>
+          <button class="ratio-btn pressable" onclick="setRatio(this, 'landscape')">16:9 横屏</button>
+        </div>
+      </div>
+
+      <div class="phone-frame" id="monitorFrame">
+        <!-- 精致矢量旅拍雪山日落示意画面 -->
+        <svg class="scene-art" viewBox="0 0 360 640" preserveAspectRatio="xMidYMid slice">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#192d3d"/>
+              <stop offset="42%" stop-color="#4e6e7c"/>
+              <stop offset="72%" stop-color="#e39c58"/>
+              <stop offset="100%" stop-color="#3b2b27"/>
+            </linearGradient>
+          </defs>
+          <rect width="360" height="640" fill="url(#sky)"/>
+          <circle cx="248" cy="236" r="34" fill="#fff2cf" opacity="0.82"/>
+          <path d="M0 410 L95 295 L182 365 L278 260 L360 340 L360 640 L0 640 Z" fill="#2c333b" opacity="0.85"/>
+          <path d="M278 260 L246 312 L274 306 L310 326 L360 340 L278 260 Z" fill="#f3b673" opacity="0.68"/>
+          <path d="M0 470 Q130 435 230 480 T360 465 L360 640 L0 640 Z" fill="#181c20" opacity="0.92"/>
+        </svg>
+
+        <div class="broll-pill-live" id="liveBrollTag">盖画面 · DJI_0084 日照金山全景</div>
+
+        <!-- 视频号安全区弱提示 -->
+        <div class="safe-guide-right" aria-hidden="true"><span></span><span></span><span></span></div>
+        <div class="safe-guide-bottom" aria-hidden="true">视频号标题防遮挡区</div>
+
+        <div class="subtitle-overlay" id="liveSubtitle">结果等了二十分钟，云突然一下散开了</div>
+      </div>
+
+      <div class="player-controls">
+        <div class="scrubber-row">
+          <button class="play-btn pressable" aria-label="播放预览">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          </button>
+          <div class="progress-track"><div class="progress-fill"></div></div>
+          <span class="time-readout tabular-nums" id="totalDur">01:18 / 05:42</span>
+        </div>
+
+        <div class="audio-bar">
+          <div class="audio-meta">
+            <svg style="flex-shrink:0;" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+            <span id="musicLabel">《高原午后》· 自动压低人声</span>
+          </div>
+          <div style="display:flex; gap:6px; flex-shrink:0;">
+            <button class="audio-mode-btn pressable" id="musicModeBtn" onclick="toggleMusicMode()">切净音</button>
+            <button class="audio-mode-btn pressable" id="subToggleBtn" onclick="toggleSubtitle()">字幕开</button>
+          </div>
+        </div>
+
+        <!-- 方案 B 专用横向胶片分镜带 -->
+        <div class="filmstrip">
+          <div class="film-thumb" style="background:linear-gradient(135deg,#2a3b47,#546e7a);">
+            <span>01 山顶强风</span><span class="tabular-nums">00:14</span>
+          </div>
+          <div class="film-thumb active" style="background:linear-gradient(135deg,#395060,#d4965b);">
+            <span>02 日照金山</span><span class="tabular-nums">00:26</span>
+          </div>
+          <div class="film-thumb" style="background:linear-gradient(135deg,#4f362c,#a85d34);">
+            <span>03 牦牛火锅</span><span class="tabular-nums">00:19</span>
+          </div>
+          <div class="film-thumb" style="background:linear-gradient(135deg,#1f2d38,#3e5263);">
+            <span>04 夜色返程</span><span class="tabular-nums">00:15</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右侧：极简精修台（文稿删字 + 分镜双层卡片） -->
+    <section class="panel refine-panel">
+      <div class="panel-head">
+        <div class="refine-tabs" role="tablist">
+          <button class="refine-tab active pressable" id="tabScript" onclick="switchRefine('script')">文稿删字剪片</button>
+          <button class="refine-tab pressable" id="tabCards" onclick="switchRefine('cards')">分镜卡片微调</button>
+        </div>
+        <span class="meta-dot tabular-nums">14 段</span>
+      </div>
+
+      <!-- 视图 1：文稿删字即剪片 -->
+      <div class="refine-body" id="viewScript">
+        <div class="script-block">
+          <div class="script-top">
+            <span class="tabular-nums">01 · 口播主段 · 手机竖拍 · 00:00–00:14</span>
+            <button class="broll-attach pressable" onclick="cycleBroll(this, '无盖画面（露脸口播）')">露脸口播 · 声画同切</button>
+          </div>
+          <div class="script-text">
+            <span class="clause" onclick="toggleStrike(this)">刚上鱼子西观景台的时候，风直接把我帽子吹飞了。</span>
+            <span class="silence-chip" title="已自动裁掉 2.1 秒停顿，点击恢复">已裁静音 2.1s</span>
+            <span class="clause struck" onclick="toggleStrike(this)">那个呃反正就是特别冷，我都想撤了。</span>
+            <span class="clause" onclick="toggleStrike(this)">本来以为今天白跑一趟，满天全是厚云。</span>
+          </div>
+        </div>
+
+        <div class="script-block active-play">
+          <div class="script-top">
+            <span class="tabular-nums">02 · 口播主段 · 手机 + 盖画面 · 00:14–00:40</span>
+            <button class="broll-attach pressable" onclick="cycleBroll(this)">盖画面：DJI_0084 日照金山（点此换）</button>
+          </div>
+          <div class="script-text">
+            <span class="clause" onclick="toggleStrike(this)">结果等了二十分钟，云突然一下散开了！</span>
+            <span class="clause" onclick="toggleStrike(this)">整个贡嘎雪山一瞬间全被夕阳染成金红色，</span>
+            <span class="clause" onclick="toggleStrike(this)">现场所有人都在哇，真的一点不夸张。</span>
+          </div>
+        </div>
+
+        <div class="script-block">
+          <div class="script-top">
+            <span class="tabular-nums">03 · 纯风景空镜 · 大疆 Action · 00:40–00:49</span>
+            <span style="color:var(--accent); font-weight:600;">静态居中构图</span>
+          </div>
+          <div class="script-text" style="color:var(--ink-secondary); font-size:13.5px;">
+            [无口播空镜] 慢推经幡与远山夕阳剪影，背景音乐自动推升。
+          </div>
+        </div>
+
+        <div class="script-block">
+          <div class="script-top">
+            <span class="tabular-nums">04 · 口播主段 · 手机竖拍 · 00:49–01:15</span>
+            <button class="broll-attach pressable" onclick="cycleBroll(this)">盖画面：IMG_4921 滚烫牦牛锅（点此换）</button>
+          </div>
+          <div class="script-text">
+            <span class="clause" onclick="toggleStrike(this)">下山冻得手脚冰凉，直接扎进路边这家牦牛肉汤锅。</span>
+            <span class="clause" onclick="toggleStrike(this)">第一口热汤喝下去，感觉魂都回来了。</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 视图 2：分镜双层卡片视图 -->
+      <div class="refine-body hidden" id="viewCards">
+        <div class="shot-card">
+          <div class="shot-thumb" style="background:linear-gradient(135deg,#2a3b47,#546e7a);">手机 · 露脸</div>
+          <div class="shot-info">
+            <div class="shot-row1">
+              <span class="shot-title">01 山顶大风吐槽开场</span>
+              <span class="shot-dur tabular-nums">14.0s</span>
+            </div>
+            <div class="shot-sub">口播：刚上鱼子西观景台的时候，风直接把我帽子吹飞了…</div>
+            <div class="shot-ops">
+              <button class="op-link pressable">入出点 ±0.5s</button>
+              <button class="op-link pressable" onclick="toggleCrop(this)">构图：人脸居中</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="shot-card" style="border-color:var(--accent-solid);">
+          <div class="shot-thumb" style="background:linear-gradient(135deg,#395060,#d4965b);">DJI · 盖画面</div>
+          <div class="shot-info">
+            <div class="shot-row1">
+              <span class="shot-title">02 云散见日照金山（口播 + 盖画面）</span>
+              <span class="shot-dur tabular-nums">26.0s</span>
+            </div>
+            <div class="shot-sub">上层盖画面：DJI_0084 雪山全景（换画面不动底层人声）</div>
+            <div class="shot-ops">
+              <button class="op-link pressable" onclick="cycleBrollCard(this)">换盖画面（3 个备选）</button>
+              <button class="op-link pressable" onclick="toggleCrop(this)">横转竖：人脸居中</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="shot-card">
+          <div class="shot-thumb" style="background:linear-gradient(135deg,#4f362c,#a85d34);">手机 · 美食</div>
+          <div class="shot-info">
+            <div class="shot-row1">
+              <span class="shot-title">03 下山吃滚烫牦牛肉汤锅</span>
+              <span class="shot-dur tabular-nums">19.5s</span>
+            </div>
+            <div class="shot-sub">上层盖画面：IMG_4921 汤锅沸腾特写</div>
+            <div class="shot-ops">
+              <button class="op-link pressable" onclick="cycleBrollCard(this)">换盖画面（2 个备选）</button>
+              <button class="op-link pressable">入出点 ±0.5s</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 方案 B / 手机端集成底部悬浮语音舱 -->
+      <div class="voice-dock-wrap darkroom-dock">
+        <button class="voice-hold-btn pressable" onclick="toggleVoice(this)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+          <span>语音告诉导演怎么改</span>
+        </button>
+        <button class="kbd-toggle pressable" title="打字输入">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M7 16h10"/></svg>
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    function setTheme(mode) {
+      document.documentElement.setAttribute('data-theme', mode === 'darkroom' ? 'darkroom' : '');
+      document.getElementById('btnThemeA').classList.toggle('active', mode === 'light');
+      document.getElementById('btnThemeB').classList.toggle('active', mode === 'darkroom');
+    }
+    function setViewport(vp) {
+      document.body.classList.toggle('mobile-sim', vp === 'mobile');
+      document.getElementById('btnDesktop').classList.toggle('active', vp === 'desktop');
+      document.getElementById('btnMobile').classList.toggle('active', vp === 'mobile');
+    }
+    function switchRefine(tab) {
+      document.getElementById('viewScript').classList.toggle('hidden', tab !== 'script');
+      document.getElementById('viewCards').classList.toggle('hidden', tab !== 'cards');
+      document.getElementById('tabScript').classList.toggle('active', tab === 'script');
+      document.getElementById('tabCards').classList.toggle('active', tab === 'cards');
+    }
+    function switchDuration(el, dur) {
+      document.querySelectorAll('.version-tab').forEach(b => b.classList.remove('active'));
+      el.classList.add('active');
+      document.getElementById('totalDur').textContent = (dur === '00:38' ? '00:12 / ' : '01:18 / ') + dur;
+    }
+    function setRatio(el, r) {
+      document.querySelectorAll('.ratio-btn').forEach(b => b.classList.remove('active'));
+      el.classList.add('active');
+      document.getElementById('monitorFrame').classList.toggle('landscape', r === 'landscape');
+    }
+    function toggleStrike(el) {
+      el.classList.toggle('struck');
+    }
+    let brollIdx = 0;
+    const brolls = ['DJI_0084 日照金山全景', 'DJI_0091 经幡逆光慢推', 'IMG_4899 观景台云海涌动'];
+    function cycleBroll(el) {
+      brollIdx = (brollIdx + 1) % brolls.length;
+      el.textContent = '盖画面：' + brolls[brollIdx] + '（点此换）';
+      document.getElementById('liveBrollTag').textContent = '盖画面 · ' + brolls[brollIdx];
+    }
+    function cycleBrollCard(el) {
+      brollIdx = (brollIdx + 1) % brolls.length;
+      el.textContent = '已换：' + brolls[brollIdx].split(' ')[0];
+      document.getElementById('liveBrollTag').textContent = '盖画面 · ' + brolls[brollIdx];
+    }
+    function toggleCrop(el) {
+      el.textContent = el.textContent.includes('居中') ? '横转竖：留全画+背景模糊' : '横转竖：人脸居中';
+    }
+    let isCleanAudio = false;
+    function toggleMusicMode() {
+      isCleanAudio = !isCleanAudio;
+      document.getElementById('musicLabel').textContent = isCleanAudio
+        ? '净音留空 · 舒缓节奏（视频号配歌）'
+        : '《高原午后》· 自动压低人声';
+      document.getElementById('musicModeBtn').textContent = isCleanAudio ? '切配乐' : '切净音';
+    }
+    let showSub = true;
+    function toggleSubtitle() {
+      showSub = !showSub;
+      document.getElementById('liveSubtitle').classList.toggle('hidden', !showSub);
+      document.getElementById('subToggleBtn').textContent = showSub ? '字幕开' : '字幕关';
+    }
+    function toggleVoice(btn) {
+      const rec = btn.classList.toggle('recording');
+      btn.querySelector('span').textContent = rec ? '正在聆听… 再次点击发送指令' : '按住说话，告诉导演怎么改';
+    }
+    const qs = new URLSearchParams(location.search);
+    if (qs.get('theme') === 'darkroom') setTheme('darkroom');
+    if (qs.get('vp') === 'mobile') setViewport('mobile');
+    if (qs.get('tab') === 'cards') switchRefine('cards');
+  </script>
+</body>
+</html>

@@ -1,0 +1,150 @@
+/* ==========================================================================
+   旅拍 AI 导演与极简精修台 · 单源代码级设计 Token (output/tokens.css)
+   双方案真实差异：默认浅色导演台 (:root) | 暗房审片室 ([data-theme="darkroom"])
+   ========================================================================== */
+
+:root {
+  /* Fonts: 国内无阻系统字体栈，零海外 CDN 外链 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  /* 方案 A · 浅色导演台（85%+ 温润中性色，浅岩纸底 + 纯白浮卡） */
+  --bg-canvas: #f3f3f0;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eaeae5;
+  --bg-sunken: #e4e4de;
+  --bg-floating: rgba(255, 255, 255, 0.94);
+
+  /* Ink / Text (WCAG >= 4.5:1) */
+  --ink-primary: #171a1c;
+  --ink-secondary: #4e565e;
+  --ink-muted: #6e7780;
+
+  /* 双轨强调色：前景墨青 (--accent) 与实底按钮 (--accent-solid / --accent-on) */
+  --accent: #0d5e57;
+  --accent-solid: #0f6e66;
+  --accent-solid-hover: #0b5a53;
+  --accent-on: #ffffff;
+  --accent-soft: #e4f2f0;
+
+  /* 信号强调色（仅用于 B-roll 盖画面角标、录音激活与警示，克制使用） */
+  --signal-broll: #b85d08;
+  --signal-broll-soft: #fdf2e6;
+  --signal-record: #c4322b;
+  --signal-record-soft: #fdeceb;
+  --signal-ok: #1b7340;
+  --signal-ok-soft: #e8f5ed;
+
+  /* Borders & Hairlines */
+  --border-struct: rgba(23, 26, 28, 0.10);
+  --border-strong: rgba(23, 26, 28, 0.18);
+  --border-media-inner: rgba(0, 0, 0, 0.08);
+  --focus-ring: rgba(15, 110, 102, 0.28);
+
+  /* Shadows: 阴影管纵深，极淡多层 */
+  --shadow-card: 0 1px 2px rgba(17, 20, 24, 0.04), 0 6px 20px rgba(17, 20, 24, 0.05);
+  --shadow-float: 0 4px 12px rgba(17, 20, 24, 0.08), 0 16px 36px rgba(17, 20, 24, 0.10);
+  --shadow-monitor: 0 10px 32px rgba(17, 20, 24, 0.18);
+
+  /* Concentric Radius 同心圆角系统：外层 = 内层 + padding */
+  --r-outer: 16px;
+  --r-mid: 12px;
+  --r-inner: 8px;
+  --r-pill: 999px;
+
+  /* Spacing Scale */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+
+  /* Motion: 利落强 ease-out，不拖沓 */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --dur-fast: 140ms;
+  --dur-mid: 210ms;
+
+  /* 阻断浏览器原生蓝色渗出 */
+  color-scheme: light;
+}
+
+/* 方案 B · 暗房审片室（严格明度阶梯：凹槽 < 画布 < 卡片 < 浮层 + 1px 微亮高光描边） */
+[data-theme="darkroom"] {
+  --bg-sunken: #0f1114;
+  --bg-canvas: #15181c;
+  --bg-surface: #1d2127;
+  --bg-subtle: #252a32;
+  --bg-floating: rgba(34, 39, 46, 0.94);
+
+  --ink-primary: #f1f3f5;
+  --ink-secondary: #b4bcc6;
+  --ink-muted: #86909c;
+
+  /* 暗房胶片暖琥珀主强调（高对比度黑字） */
+  --accent: #f0ab4c;
+  --accent-solid: #e69a35;
+  --accent-solid-hover: #f2aa49;
+  --accent-on: #15120d;
+  --accent-soft: rgba(230, 154, 53, 0.16);
+
+  --signal-broll: #58c4b8;
+  --signal-broll-soft: rgba(88, 196, 184, 0.15);
+  --signal-record: #f05a52;
+  --signal-record-soft: rgba(240, 90, 82, 0.18);
+  --signal-ok: #46c278;
+  --signal-ok-soft: rgba(70, 194, 120, 0.16);
+
+  --border-struct: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-media-inner: rgba(255, 255, 255, 0.10);
+  --focus-ring: rgba(230, 154, 53, 0.34);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 8px 24px rgba(0, 0, 0, 0.32);
+  --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.45), 0 18px 44px rgba(0, 0, 0, 0.50);
+  --shadow-monitor: 0 16px 48px rgba(0, 0, 0, 0.65);
+
+  color-scheme: dark;
+}
+
+/* Global Baseline */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  accent-color: var(--accent-solid);
+  caret-color: var(--accent);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* Tactile Press & Reduced Motion */
+.pressable {
+  transition: transform var(--dur-fast) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out),
+              color var(--dur-fast) var(--ease-out),
+              opacity var(--dur-fast) var(--ease-out);
+}
+
+.pressable:active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pressable, * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
