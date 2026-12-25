@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>旅拍 AI 导演与极简精修台 · 解题汇报</title>
+  <style>
+    :root {
+      --bg: #f6f3ec;
+      --paper: #fffdf9;
+      --ink: #181c1f;
+      --muted: #52606d;
+      --line: #e4ddd0;
+      --teal: #0f766e;
+      --teal-soft: #e6f4f1;
+      --amber: #c2620a;
+      --amber-soft: #fef3e2;
+      --rose: #b83b3b;
+      --rose-soft: #fdecec;
+      --indigo: #2e4a7d;
+      --indigo-soft: #ebf1fa;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #14171a;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .stage {
+      width: min(100vw, calc(100vh * 16 / 9));
+      height: min(100vh, calc(100vw * 9 / 16));
+      aspect-ratio: 16 / 9;
+      background: var(--bg);
+      position: relative;
+      padding: 2.6% 3.2% 2.4%;
+      display: grid;
+      grid-template-rows: auto 1fr 1.38fr auto;
+      gap: 1.8%;
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+      overflow: hidden;
+    }
+
+    /* Subtle warm grid texture */
+    .stage::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(rgba(24, 28, 31, 0.045) 1px, transparent 1px);
+      background-size: 22px 22px;
+      pointer-events: none;
+    }
+
+    .stage > * { position: relative; z-index: 1; }
+
+    /* Header */
+    header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      border-bottom: 2px solid var(--ink);
+      padding-bottom: 1.1%;
+      gap: 2%;
+    }
+
+    .title-group .kicker {
+      font-size: clamp(11px, 0.85vw, 15px);
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--teal);
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    .title-group h1 {
+      font-size: clamp(20px, 2.25vw, 42px);
+      font-weight: 800;
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+    }
+
+    .title-group h1 span {
+      color: var(--teal);
+    }
+
+    .badges {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .badge {
+      font-size: clamp(10px, 0.8vw, 14px);
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .badge.accent {
+      background: var(--teal);
+      border-color: var(--teal);
+      color: #fff;
+    }
+
+    /* Top two cards: Q1 & Q2 */
+    .top-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 2%;
+      min-height: 0;
+    }
+
+    .card {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 1.8% 2.4%;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      box-shadow: 0 4px 16px rgba(24, 28, 31, 0.04);
+      min-height: 0;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 1.2%;
+    }
+
+    .num-pill {
+      font-size: clamp(11px, 0.85vw, 15px);
+      font-weight: 800;
+      padding: 3px 10px;
+      border-radius: 8px;
+      letter-spacing: 0.04em;
+    }
+
+    .num-pill.rose { background: var(--rose-soft); color: var(--rose); }
+    .num-pill.amber { background: var(--amber-soft); color: var(--amber); }
+    .num-pill.teal { background: var(--teal-soft); color: var(--teal); }
+
+    .card-head h2 {
+      font-size: clamp(15px, 1.32vw, 24px);
+      font-weight: 800;
+      color: var(--ink);
+    }
+
+    .pain-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .pain-list li {
+      font-size: clamp(11px, 0.96vw, 17px);
+      line-height: 1.45;
+      color: #2b343c;
+      padding-left: 16px;
+      position: relative;
+    }
+
+    .pain-list li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0.56em;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--rose);
+    }
+
+    .pain-list.value li::before { background: var(--amber); }
+
+    .pain-list strong { color: var(--ink); font-weight: 700; }
+
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-top: 1.2%;
+    }
+
+    .kpi {
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 8px 12px;
+    }
+
+    .kpi .val {
+      font-size: clamp(15px, 1.45vw, 26px);
+      font-weight: 800;
+      line-height: 1.15;
+    }
+
+    .kpi .val.rose { color: var(--rose); }
+    .kpi .val.teal { color: var(--teal); }
+    .kpi .val.amber { color: var(--amber); }
+
+    .kpi .lbl {
+      font-size: clamp(10px, 0.78vw, 13px);
+      color: var(--muted);
+      margin-top: 2px;
+      font-weight: 600;
+    }
+
+    /* Bottom main card: Q3 Solution flow */
+    .solution-card {
+      background: var(--paper);
+      border: 1.5px solid var(--teal);
+      border-radius: 18px;
+      padding: 1.5% 2% 1.6%;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      box-shadow: 0 8px 28px rgba(15, 118, 110, 0.08);
+      min-height: 0;
+    }
+
+    .solution-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 1.2%;
+    }
+
+    .legend {
+      display: flex;
+      gap: 14px;
+      font-size: clamp(10px, 0.78vw, 13.5px);
+      font-weight: 700;
+    }
+
+    .legend span {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+
+    .dot.code { background: var(--indigo); }
+    .dot.ai { background: var(--teal); }
+    .dot.human { background: var(--amber); }
+
+    .flow-grid {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr auto 1fr auto 1fr auto 1fr;
+      align-items: stretch;
+      gap: 10px;
+      flex: 1;
+      min-height: 0;
+    }
+
+    .flow-arrow {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: clamp(16px, 1.4vw, 26px);
+      font-weight: 800;
+      color: var(--teal);
+      user-select: none;
+    }
+
+    .step {
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 16px 16px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      position: relative;
+    }
+
+    .step.role-code { border-top: 4px solid var(--indigo); }
+    .step.role-ai { border-top: 4px solid var(--teal); background: #f2faf8; }
+    .step.role-human { border-top: 4px solid var(--amber); background: #fffaf2; }
+
+    .step-tag {
+      font-size: clamp(9px, 0.72vw, 12px);
+      font-weight: 800;
+      padding: 2px 8px;
+      border-radius: 6px;
+      align-self: flex-start;
+      margin-bottom: 6px;
+    }
+
+    .role-code .step-tag { background: var(--indigo-soft); color: var(--indigo); }
+    .role-ai .step-tag { background: var(--teal-soft); color: var(--teal); }
+    .role-human .step-tag { background: var(--amber-soft); color: var(--amber); }
+
+    .step h3 {
+      font-size: clamp(14px, 1.15vw, 21px);
+      font-weight: 800;
+      line-height: 1.25;
+      margin-bottom: 10px;
+    }
+
+    .step p {
+      font-size: clamp(11px, 0.92vw, 16px);
+      line-height: 1.52;
+      color: #39444e;
+      flex: 1;
+    }
+
+    .step .foot-note {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed rgba(24, 28, 31, 0.16);
+      font-size: clamp(10.5px, 0.82vw, 14.5px);
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    /* Footer: First Step MVP & Upgrade path */
+    footer {
+      background: var(--ink);
+      color: #f8f6f1;
+      border-radius: 14px;
+      padding: 1.1% 2%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 2%;
+    }
+
+    .mvp-box {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: clamp(11px, 0.92vw, 16px);
+      line-height: 1.35;
+    }
+
+    .mvp-pill {
+      background: #f59e0b;
+      color: #181c1f;
+      font-weight: 800;
+      font-size: clamp(10px, 0.82vw, 14px);
+      padding: 5px 12px;
+      border-radius: 8px;
+      white-space: nowrap;
+    }
+
+    .upgrade-note {
+      font-size: clamp(10px, 0.8vw, 14px);
+      color: #b7c4cc;
+      white-space: nowrap;
+      border-left: 1px solid rgba(255, 255, 255, 0.22);
+      padding-left: 16px;
+    }
+
+    .upgrade-note strong { color: #5eead4; }
+  </style>
+</head>
+<body>
+  <main class="stage">
+    <header>
+      <div class="title-group">
+        <div class="kicker">旅游创作者解题方案 · 一屏汇报</div>
+        <h1>旅拍 AI 导演与极简精修台：<span>让每天 100 条吃灰素材当晚变成片</span></h1>
+      </div>
+      <div class="badges">
+        <span class="badge accent">30元读卡器 + 家里常开电脑</span>
+        <span class="badge">安卓手机 + 大疆 Action</span>
+        <span class="badge">35秒短视频 / 6分钟Vlog 双支持</span>
+      </div>
+    </header>
+
+    <section class="top-grid">
+      <article class="card">
+        <div>
+          <div class="card-head">
+            <span class="num-pill rose">01 痛点</span>
+            <h2>这次想解决什么问题？</h2>
+          </div>
+          <ul class="pain-list">
+            <li><strong>素材海量化与失控</strong>：旅游每天拍 <strong>100+ 条、1–2 小时</strong>视频（约 50–100GB），既有大量边走边说也有风景美食，散在手机和大疆 SD 卡里从不归拢。</li>
+            <li><strong>传统剪辑与现成 AI 两头卡死</strong>：剪映手动翻片拖拽门槛太高；大疆畅片/剪映一键成片不懂个人当天想聊的话题，模板撞衫、特效生硬。</li>
+            <li><strong>出行只带手机的硬约束</strong>：很多时候出门不带电脑，手机空间扛不住百 GB 原片，且手机端剪映不支持第三方自动生成草稿。</li>
+          </ul>
+        </div>
+        <div class="kpi-strip">
+          <div class="kpi">
+            <div class="val rose">100+ 条/天</div>
+            <div class="lbl">1–2 小时混合大素材</div>
+          </div>
+          <div class="kpi">
+            <div class="val rose">100% 吃灰</div>
+            <div class="lbl">现状旅途产出 0 条/天</div>
+          </div>
+          <div class="kpi">
+            <div class="val rose">常只带手机</div>
+            <div class="lbl">无法靠电脑手动硬扛</div>
+          </div>
+        </div>
+      </article>
+
+      <article class="card">
+        <div>
+          <div class="card-head">
+            <span class="num-pill amber">02 价值</span>
+            <h2>为什么要解决？值不值得做？</h2>
+          </div>
+          <ul class="pain-list value">
+            <li><strong>把吃灰影像变现为稳定更新</strong>：珍贵的旅途故事与即时表达不再白拍，把微信视频号从“零产出断更”变成旅途当晚即可稳定出片。</li>
+            <li><strong>零大硬件沉没成本先验真</strong>：不自己造硬件，也不急着花 2000 元买随身盒子；复用家里常开电脑 + 30 元读卡器，先用最低成本验证 AI 剪辑爽感。</li>
+            <li><strong>人机各干擅长的事</strong>：AI 承包 90% 的重体力看片、转字、初筛与配乐；人只花 <strong>25 分钟内</strong>决定话题方向与最后 10% 的微调体感。</li>
+          </ul>
+        </div>
+        <div class="kpi-strip">
+          <div class="kpi">
+            <div class="val teal">≤ 25 分钟</div>
+            <div class="lbl">单条成片人工主动耗时</div>
+          </div>
+          <div class="kpi">
+            <div class="val teal">≥ 60%</div>
+            <div class="lbl">AI 初稿镜头直接保留率</div>
+          </div>
+          <div class="kpi">
+            <div class="val amber">连续 3 条</div>
+            <div class="lbl">愿意直接发布视频号验效</div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <section class="solution-card">
+      <div class="solution-top">
+        <div class="card-head" style="margin-bottom: 0;">
+          <span class="num-pill teal">03 解题思路</span>
+          <h2>怎么解？「轻量替身 + 双轨看懂 + 对话粗剪 + 极简精修 + 按需套底」五步接力</h2>
+        </div>
+        <div class="legend">
+          <span><i class="dot code"></i>硬件/确定性代码干重活</span>
+          <span><i class="dot ai"></i>AI 干理解与导演活</span>
+          <span><i class="dot human"></i>创作者掌控最后 10% 体感</span>
+        </div>
+      </div>
+
+      <div class="flow-grid">
+        <div class="step role-code">
+          <div>
+            <div class="step-tag">第 1 步 · 降维搬运</div>
+            <h3>100GB → 1GB 轻量接入</h3>
+            <p>大疆直读 SD 卡自带 <strong>.LRF</strong> 小替身（免转码），安卓手机将自拍压成轻代理，经读卡器与 Wi-Fi 传回家里电脑。</p>
+          </div>
+          <div class="foot-note">不搬 100GB 原片给 AI 看</div>
+        </div>
+        <div class="flow-arrow">→</div>
+
+        <div class="step role-ai">
+          <div>
+            <div class="step-tag">第 2 步 · 双轨建库</div>
+            <h3>听说话 + 看画面建“场记表”</h3>
+            <p><strong>说话轨</strong>转带秒级时间逐字稿抓主线；<strong>画面轨</strong>抽关键帧打场景/美感标签并踢掉手抖废片，2 小时视频秒变可查剧本库。</p>
+          </div>
+          <div class="foot-note">家里电脑 + 多模态 AI 统筹</div>
+        </div>
+        <div class="flow-arrow">→</div>
+
+        <div class="step role-ai">
+          <div>
+            <div class="step-tag">第 3 步 · 对话粗剪</div>
+            <h3>口述话题，15 秒出初稿</h3>
+            <p>告诉 AI 今天想剪的话题、篇幅（<strong>35 秒短片或 6 分钟 Vlog</strong>）和音乐感觉，输出分镜清单与同场景备选镜头。</p>
+          </div>
+          <div class="foot-note">AI 只出剧本，不毁原片像素</div>
+        </div>
+        <div class="flow-arrow">→</div>
+
+        <div class="step role-human">
+          <div>
+            <div class="step-tag">第 4 步 · 极简精修台</div>
+            <h3>手机上“删字即剪片”</h3>
+            <p>像改文档删废话自动切镜，卡片一键换镜头微调入出点；<strong>双模配乐</strong>：内置免版权自动压低人声，或净音留空去视频号套热门歌。</p>
+          </div>
+          <div class="foot-note">复用本地轻代理，滑动不卡顿</div>
+        </div>
+        <div class="flow-arrow">→</div>
+
+        <div class="step role-code">
+          <div>
+            <div class="step-tag">第 5 步 · 按需套底</div>
+            <h3>只切选中 5% 高清出片</h3>
+            <p>定稿后手机只把真正用到的几秒做<strong>本地无损切段</strong>（约 2–5GB）传回家里电脑，由视频引擎合成高清成片（电脑端另支持导剪映草稿）。</p>
+          </div>
+          <div class="foot-note">画质无损，彻底告别传输焦虑</div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div class="mvp-box">
+        <span class="mvp-pill">最小第一步怎么落地</span>
+        <span>先不折腾远程传片：直接拿 <strong>1 天份已吃灰的真实混合素材</strong>，在家里电脑跑通「建库 → 对话出短/长初稿 → 浏览器精修 → 高清出片」闭环；验证保留率 ≥60% 后再接手机读卡器出门实战。</span>
+      </div>
+      <div class="upgrade-note">平滑升级预留：若未来常去无网景区，同一套后台可直接迁入 <strong>随身固态小盒子</strong></div>
+    </footer>
+  </main>
+</body>
+</html>

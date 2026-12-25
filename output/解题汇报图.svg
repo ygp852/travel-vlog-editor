@@ -1,0 +1,207 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <defs>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#181c1f" opacity="0.055"/>
+    </pattern>
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#181c1f" flood-opacity="0.06"/>
+    </filter>
+    <filter id="tealShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="10" stdDeviation="16" flood-color="#0f766e" flood-opacity="0.10"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="1920" height="1080" fill="#f6f3ec"/>
+  <rect width="1920" height="1080" fill="url(#dotGrid)"/>
+
+  <!-- Header -->
+  <g font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+    <text x="64" y="66" font-size="18" font-weight="700" fill="#0f766e" letter-spacing="3">旅游创作者解题方案 · 一屏汇报</text>
+    <text x="64" y="116" font-size="40" font-weight="800" fill="#181c1f">旅拍 AI 导演与极简精修台：<tspan fill="#0f766e">让每天 100 条吃灰素材当晚变成片</tspan></text>
+
+    <!-- Header Badges -->
+    <rect x="1310" y="74" width="240" height="38" rx="19" fill="#0f766e"/>
+    <text x="1430" y="99" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">30元读卡器 + 家里常开电脑</text>
+
+    <rect x="1564" y="74" width="166" height="38" rx="19" fill="#fffdf9" stroke="#e4ddd0" stroke-width="1.5"/>
+    <text x="1647" y="99" font-size="15" font-weight="700" fill="#181c1f" text-anchor="middle">安卓 + 大疆 Action</text>
+
+    <rect x="1742" y="74" width="114" height="38" rx="19" fill="#fffdf9" stroke="#e4ddd0" stroke-width="1.5"/>
+    <text x="1799" y="99" font-size="15" font-weight="700" fill="#181c1f" text-anchor="middle">短/长片双支持</text>
+
+    <line x1="64" y1="136" x2="1856" y2="136" stroke="#181c1f" stroke-width="2.5"/>
+
+    <!-- Top Left Card: 01 Pain -->
+    <g filter="url(#cardShadow)">
+      <rect x="64" y="160" width="876" height="328" rx="18" fill="#fffdf9" stroke="#e4ddd0" stroke-width="1.5"/>
+    </g>
+    <rect x="96" y="186" width="84" height="32" rx="8" fill="#fdecec"/>
+    <text x="138" y="208" font-size="16" font-weight="800" fill="#b83b3b" text-anchor="middle">01 痛点</text>
+    <text x="194" y="211" font-size="26" font-weight="800" fill="#181c1f">这次想解决什么问题？</text>
+
+    <circle cx="106" cy="252" r="4.5" fill="#b83b3b"/>
+    <text x="122" y="258" font-size="18.5" fill="#2b343c"><tspan font-weight="700" fill="#181c1f">素材海量化且失控：</tspan>每天拍 100+ 条、1–2 小时视频（50–100GB），含大量</text>
+    <text x="122" y="284" font-size="18.5" fill="#2b343c">口播与风景，散在手机和大疆 SD 卡里从不归拢。</text>
+
+    <circle cx="106" cy="316" r="4.5" fill="#b83b3b"/>
+    <text x="122" y="322" font-size="18.5" fill="#2b343c"><tspan font-weight="700" fill="#181c1f">手工与一键成片两头卡死：</tspan>剪映手拖门槛太高；大疆畅片/剪映一键成片</text>
+    <text x="122" y="348" font-size="18.5" fill="#2b343c">不懂个人当天想聊的话题，模板撞衫、特效生硬。</text>
+
+    <circle cx="106" cy="380" r="4.5" fill="#b83b3b"/>
+    <text x="122" y="386" font-size="18.5" fill="#2b343c"><tspan font-weight="700" fill="#181c1f">出门常只带手机：</tspan>手机扛不住百 GB 原片，且手机剪映不支持外部生成草稿。</text>
+
+    <!-- Pain KPIs -->
+    <rect x="96" y="408" width="258" height="60" rx="12" fill="#f6f3ec" stroke="#e4ddd0"/>
+    <text x="114" y="436" font-size="24" font-weight="800" fill="#b83b3b">100+ 条 / 天</text>
+    <text x="114" y="458" font-size="14" font-weight="600" fill="#52606d">1–2 小时手机+大疆混合素材</text>
+
+    <rect x="372" y="408" width="258" height="60" rx="12" fill="#f6f3ec" stroke="#e4ddd0"/>
+    <text x="390" y="436" font-size="24" font-weight="800" fill="#b83b3b">100% 吃灰</text>
+    <text x="390" y="458" font-size="14" font-weight="600" fill="#52606d">现状旅途中产出 0 条/天</text>
+
+    <rect x="648" y="408" width="260" height="60" rx="12" fill="#f6f3ec" stroke="#e4ddd0"/>
+    <text x="666" y="436" font-size="24" font-weight="800" fill="#b83b3b">常只带手机</text>
+    <text x="666" y="458" font-size="14" font-weight="600" fill="#52606d">无法靠电脑手动逐条硬扛</text>
+
+    <!-- Top Right Card: 02 Value -->
+    <g filter="url(#cardShadow)">
+      <rect x="980" y="160" width="876" height="328" rx="18" fill="#fffdf9" stroke="#e4ddd0" stroke-width="1.5"/>
+    </g>
+    <rect x="1012" y="186" width="84" height="32" rx="8" fill="#fef3e2"/>
+    <text x="1054" y="208" font-size="16" font-weight="800" fill="#c2620a" text-anchor="middle">02 价值</text>
+    <text x="1110" y="211" font-size="26" font-weight="800" fill="#181c1f">为什么要解决？值不值得做？</text>
+
+    <circle cx="1022" cy="252" r="4.5" fill="#c2620a"/>
+    <text x="1038" y="258" font-size="18.5" fill="#2b343c"><tspan font-weight="700" fill="#181c1f">吃灰素材变稳定更新：</tspan>珍贵旅途记忆不再白拍，微信视频号从“零产出断更”</text>
+    <text x="1038" y="284" font-size="18.5" fill="#2b343c">变为旅途当晚就能稳定出片（35 秒短视频 &amp; 6 分钟 Vlog）。</text>
+
+    <circle cx="1022" cy="316" r="4.5" fill="#c2620a"/>
+    <text x="1038" y="322" font-size="18.5" fill="#2b343c"><tspan font-weight="700" fill="#181c1f">零大硬件沉没成本：</tspan>不自己造硬件，也不急买 2000 元随身盒；复用家里</text>
+    <text x="1038" y="348" font-size="18.5" fill="#2b343c">常开电脑 + 30 元读卡器，先零门槛验证 AI 剪辑是否真顺手。</text>
+
+    <circle cx="1022" cy="380" r="4.5" fill="#c2620a"/>
+    <text x="1038" y="386" font-size="18.5" fill="#2b343c"><tspan font-weight="700" fill="#181c1f">把精力还给创作：</tspan>AI 承包 90% 翻片与初剪，人只花 25 分钟掌控最后质感。</text>
+
+    <!-- Value KPIs -->
+    <rect x="1012" y="408" width="258" height="60" rx="12" fill="#f6f3ec" stroke="#e4ddd0"/>
+    <text x="1030" y="436" font-size="24" font-weight="800" fill="#0f766e">≤ 25 分钟</text>
+    <text x="1030" y="458" font-size="14" font-weight="600" fill="#52606d">单条成片人工主动耗时目标</text>
+
+    <rect x="1288" y="408" width="258" height="60" rx="12" fill="#f6f3ec" stroke="#e4ddd0"/>
+    <text x="1306" y="436" font-size="24" font-weight="800" fill="#0f766e">≥ 60% 保留</text>
+    <text x="1306" y="458" font-size="14" font-weight="600" fill="#52606d">AI 初稿镜头保留率验收线</text>
+
+    <rect x="1564" y="408" width="260" height="60" rx="12" fill="#f6f3ec" stroke="#e4ddd0"/>
+    <text x="1582" y="436" font-size="24" font-weight="800" fill="#c2620a">连续 3 条</text>
+    <text x="1582" y="458" font-size="14" font-weight="600" fill="#52606d">愿意直接发视频号作为铁证</text>
+
+    <!-- Main Solution Card: 03 How -->
+    <g filter="url(#tealShadow)">
+      <rect x="64" y="512" width="1792" height="444" rx="20" fill="#fffdf9" stroke="#0f766e" stroke-width="2"/>
+    </g>
+
+    <rect x="96" y="538" width="118" height="32" rx="8" fill="#e6f4f1"/>
+    <text x="155" y="560" font-size="16" font-weight="800" fill="#0f766e" text-anchor="middle">03 解题思路</text>
+    <text x="228" y="563" font-size="26" font-weight="800" fill="#181c1f">五步接力：轻量替身 → 双轨看懂 → 对话粗剪 → 极简精修 → 按需套底</text>
+
+    <!-- Legend -->
+    <rect x="1256" y="546" width="14" height="14" rx="3" fill="#2e4a7d"/>
+    <text x="1278" y="559" font-size="15" font-weight="700" fill="#52606d">硬件/确定性代码干重活</text>
+    <rect x="1464" y="546" width="14" height="14" rx="3" fill="#0f766e"/>
+    <text x="1486" y="559" font-size="15" font-weight="700" fill="#52606d">AI 干理解与导演活</text>
+    <rect x="1644" y="546" width="14" height="14" rx="3" fill="#c2620a"/>
+    <text x="1666" y="559" font-size="15" font-weight="700" fill="#52606d">人掌控最后 10% 体感</text>
+
+    <!-- 5 Flow Steps -->
+    <!-- Step 1 -->
+    <rect x="96" y="592" width="320" height="336" rx="16" fill="#f6f3ec" stroke="#e4ddd0" stroke-width="1.5"/>
+    <rect x="96" y="592" width="320" height="6" rx="3" fill="#2e4a7d"/>
+    <rect x="116" y="616" width="136" height="28" rx="6" fill="#ebf1fa"/>
+    <text x="184" y="636" font-size="14" font-weight="800" fill="#2e4a7d" text-anchor="middle">第 1 步 · 降维搬运</text>
+    <text x="116" y="678" font-size="22" font-weight="800" fill="#181c1f">100GB → 1GB 轻接入</text>
+    <text x="116" y="716" font-size="16.5" fill="#39444e">大疆直读 SD 卡自带 .LRF</text>
+    <text x="116" y="742" font-size="16.5" fill="#39444e">小替身（免转码），安卓手</text>
+    <text x="116" y="768" font-size="16.5" fill="#39444e">机将自拍压成轻代理，经</text>
+    <text x="116" y="794" font-size="16.5" fill="#39444e">读卡器与酒店 Wi-Fi 传回</text>
+    <text x="116" y="820" font-size="16.5" fill="#39444e">家里常开电脑。</text>
+    <line x1="116" y1="870" x2="396" y2="870" stroke="#d5cec0" stroke-dasharray="4 4"/>
+    <text x="116" y="902" font-size="15.5" font-weight="700" fill="#2e4a7d">不搬 100GB 原片给 AI 看</text>
+
+    <!-- Arrow 1->2 -->
+    <text x="434" y="772" font-size="28" font-weight="800" fill="#0f766e" text-anchor="middle">→</text>
+
+    <!-- Step 2 -->
+    <rect x="452" y="592" width="320" height="336" rx="16" fill="#f2faf8" stroke="#c8e6df" stroke-width="1.5"/>
+    <rect x="452" y="592" width="320" height="6" rx="3" fill="#0f766e"/>
+    <rect x="472" y="616" width="136" height="28" rx="6" fill="#e6f4f1"/>
+    <text x="540" y="636" font-size="14" font-weight="800" fill="#0f766e" text-anchor="middle">第 2 步 · 双轨建库</text>
+    <text x="472" y="678" font-size="22" font-weight="800" fill="#181c1f">听+看建“场记表”</text>
+    <text x="472" y="716" font-size="16.5" fill="#39444e"><tspan font-weight="700" fill="#181c1f">说话轨：</tspan>语音转秒级逐字</text>
+    <text x="472" y="742" font-size="16.5" fill="#39444e">稿，抓住故事主线和情绪；</text>
+    <text x="472" y="774" font-size="16.5" fill="#39444e"><tspan font-weight="700" fill="#181c1f">画面轨：</tspan>抽关键帧打场景</text>
+    <text x="472" y="800" font-size="16.5" fill="#39444e">与美感标签，自动踢掉手</text>
+    <text x="472" y="826" font-size="16.5" fill="#39444e">抖废片。</text>
+    <line x1="472" y1="870" x2="752" y2="870" stroke="#b9dcd4" stroke-dasharray="4 4"/>
+    <text x="472" y="902" font-size="15.5" font-weight="700" fill="#0f766e">2 小时视频秒变可查剧本库</text>
+
+    <!-- Arrow 2->3 -->
+    <text x="790" y="772" font-size="28" font-weight="800" fill="#0f766e" text-anchor="middle">→</text>
+
+    <!-- Step 3 -->
+    <rect x="808" y="592" width="320" height="336" rx="16" fill="#f2faf8" stroke="#c8e6df" stroke-width="1.5"/>
+    <rect x="808" y="592" width="320" height="6" rx="3" fill="#0f766e"/>
+    <rect x="828" y="616" width="136" height="28" rx="6" fill="#e6f4f1"/>
+    <text x="896" y="636" font-size="14" font-weight="800" fill="#0f766e" text-anchor="middle">第 3 步 · 对话粗剪</text>
+    <text x="828" y="678" font-size="22" font-weight="800" fill="#181c1f">口述话题 15 秒出初稿</text>
+    <text x="828" y="716" font-size="16.5" fill="#39444e">告诉 AI 今天想聊的话题、</text>
+    <text x="828" y="742" font-size="16.5" fill="#39444e">篇幅档位（<tspan font-weight="700" fill="#181c1f">35 秒短片或</tspan></text>
+    <text x="828" y="768" font-size="16.5" fill="#39444e"><tspan font-weight="700" fill="#181c1f">6 分钟 Vlog</tspan>）及音乐感觉，</text>
+    <text x="828" y="794" font-size="16.5" fill="#39444e">自动挑片排故事，并附同</text>
+    <text x="828" y="820" font-size="16.5" fill="#39444e">场景备选镜头。</text>
+    <line x1="828" y1="870" x2="1108" y2="870" stroke="#b9dcd4" stroke-dasharray="4 4"/>
+    <text x="828" y="902" font-size="15.5" font-weight="700" fill="#0f766e">AI 只出剧本，不毁原片像素</text>
+
+    <!-- Arrow 3->4 -->
+    <text x="1146" y="772" font-size="28" font-weight="800" fill="#0f766e" text-anchor="middle">→</text>
+
+    <!-- Step 4 -->
+    <rect x="1164" y="592" width="320" height="336" rx="16" fill="#fffaf2" stroke="#f0d9b5" stroke-width="1.5"/>
+    <rect x="1164" y="592" width="320" height="6" rx="3" fill="#c2620a"/>
+    <rect x="1184" y="616" width="144" height="28" rx="6" fill="#fef3e2"/>
+    <text x="1256" y="636" font-size="14" font-weight="800" fill="#c2620a" text-anchor="middle">第 4 步 · 极简精修台</text>
+    <text x="1184" y="678" font-size="22" font-weight="800" fill="#181c1f">手机上“删字即剪片”</text>
+    <text x="1184" y="716" font-size="16.5" fill="#39444e">划掉废话即剪掉视频，卡</text>
+    <text x="1184" y="742" font-size="16.5" fill="#39444e">片一键换备选镜头；<tspan font-weight="700" fill="#181c1f">双模</tspan></text>
+    <text x="1184" y="768" font-size="16.5" fill="#39444e"><tspan font-weight="700" fill="#181c1f">配乐</tspan>：内置免版权说话自</text>
+    <text x="1184" y="794" font-size="16.5" fill="#39444e">动压低音乐，或净音留空</text>
+    <text x="1184" y="820" font-size="16.5" fill="#39444e">去视频号直接套热门歌。</text>
+    <line x1="1184" y1="870" x2="1464" y2="870" stroke="#ebd1a7" stroke-dasharray="4 4"/>
+    <text x="1184" y="902" font-size="15.5" font-weight="700" fill="#c2620a">本地轻代理预览，滑动零卡顿</text>
+
+    <!-- Arrow 4->5 -->
+    <text x="1502" y="772" font-size="28" font-weight="800" fill="#0f766e" text-anchor="middle">→</text>
+
+    <!-- Step 5 -->
+    <rect x="1520" y="592" width="304" height="336" rx="16" fill="#f6f3ec" stroke="#e4ddd0" stroke-width="1.5"/>
+    <rect x="1520" y="592" width="304" height="6" rx="3" fill="#2e4a7d"/>
+    <rect x="1540" y="616" width="136" height="28" rx="6" fill="#ebf1fa"/>
+    <text x="1608" y="636" font-size="14" font-weight="800" fill="#2e4a7d" text-anchor="middle">第 5 步 · 按需套底</text>
+    <text x="1540" y="678" font-size="22" font-weight="800" fill="#181c1f">只切选中 5% 出高清</text>
+    <text x="1540" y="716" font-size="16.5" fill="#39444e">手机按定稿只对用到的几</text>
+    <text x="1540" y="742" font-size="16.5" fill="#39444e">秒做<tspan font-weight="700" fill="#181c1f">本地无损切段</tspan>（仅约</text>
+    <text x="1540" y="768" font-size="16.5" fill="#39444e">2–5GB）传回家里电脑合</text>
+    <text x="1540" y="794" font-size="16.5" fill="#39444e">成高清视频号成片（电脑</text>
+    <text x="1540" y="820" font-size="16.5" fill="#39444e">端还支持一键导剪映草稿）。</text>
+    <line x1="1540" y1="870" x2="1804" y2="870" stroke="#d5cec0" stroke-dasharray="4 4"/>
+    <text x="1540" y="902" font-size="15.5" font-weight="700" fill="#2e4a7d">无损画质，告别百 G 传输焦虑</text>
+
+    <!-- Bottom Dark Footer Bar -->
+    <rect x="64" y="978" width="1792" height="68" rx="14" fill="#181c1f"/>
+    <rect x="86" y="994" width="172" height="36" rx="8" fill="#f59e0b"/>
+    <text x="172" y="1018" font-size="16" font-weight="800" fill="#181c1f" text-anchor="middle">最小第一步怎么落地</text>
+    <text x="276" y="1018" font-size="17" fill="#f8f6f1">先不折腾远程传片：直接拿 <tspan font-weight="800" fill="#ffffff">1 天份已吃灰真实素材</tspan> 在家里电脑跑通「建库→对话粗剪→精修→出片」，验出保留率 ≥60% 再带读卡器出门！</text>
+    <line x1="1450" y1="994" x2="1450" y2="1030" stroke="#ffffff" stroke-opacity="0.25" stroke-width="1.5"/>
+    <text x="1470" y="1018" font-size="15.5" fill="#b7c4cc">平滑升级：未来可无缝迁入 <tspan font-weight="700" fill="#5eead4">随身固态小盒子</tspan></text>
+  </g>
+</svg>
