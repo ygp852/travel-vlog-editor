@@ -67,7 +67,7 @@ function createOpenAIClient(apiKey: string, baseURL: string): OpenAI {
   return new OpenAI({
     apiKey,
     baseURL,
-    timeout: 30000,
+    timeout: 120000,
     maxRetries: 0,
   });
 }
@@ -205,25 +205,48 @@ export async function transcribeAudioDirect(
 
   try {
     if (isAliyunBailian) {
-      const b64 = fs.readFileSync(audioPath).toString('base64');
+      const rawBuf = fs.readFileSync(audioPath);
+      // Bailian direct base64 payload limit is ~10MB; cap raw buffer at 7.2MB (~40 min @ 24kbps mono)
+      const safeBuf = rawBuf.length > 7_200_000 ? rawBuf.subarray(0, 7_200_000) : rawBuf;
+      const b64 = safeBuf.toString('base64');
       const dataUri = `data:audio/mpeg;base64,${b64}`;
-      const res = await client.chat.completions.create({
-        model: secrets.multimodalAsrModel || 'qwen3-asr-flash',
-        messages: [
-          {
-            role: 'user',
-            content: [
+      const asrCandidates = Array.from(new Set([
+        secrets.multimodalAsrModel && secrets.multimodalAsrModel !== 'paraformer-v2'
+          ? secrets.multimodalAsrModel
+          : 'qwen3-asr-flash',
+        'qwen3-asr-flash',
+        'qwen-audio-asr-latest',
+      ]));
+
+      let lastErr: unknown = null;
+      for (const asrModel of asrCandidates) {
+        try {
+          const res = await client.chat.completions.create({
+            model: asrModel,
+            messages: [
               {
-                type: 'input_audio',
-                input_audio: { data: dataUri },
+                role: 'user',
+                content: [
+                  {
+                    type: 'input_audio',
+                    input_audio: { data: dataUri },
+                  },
+                ] as unknown as string,
               },
-            ] as unknown as string,
-          },
-        ],
-        stream: false,
-      });
-      const text = (res.choices[0]?.message?.content ?? '').trim();
-      return splitTranscriptIntoTimedSegments(text, durationMs);
+            ],
+            stream: false,
+          });
+          const text = (res.choices[0]?.message?.content ?? '').trim();
+          return splitTranscriptIntoTimedSegments(text, durationMs);
+        } catch (err) {
+          lastErr = err;
+          const status = typeof err === 'object' && err !== null && 'status' in err ? Number((err as { status: unknown }).status) : 500;
+          if (status === 401 || status === 403 || status === 429) {
+            throw err;
+          }
+        }
+      }
+      throw lastErr;
     }
 
     const res = await client.audio.transcriptions.create({
@@ -348,7 +371,7 @@ export async function callDirectorLlmJson(
         { role: 'user', content: userPrompt },
       ],
       temperature: 0.4,
-      max_tokens: 2400,
+      max_tokens: 4096,
     });
     return res.choices[0]?.message?.content ?? '';
   } catch (err) {

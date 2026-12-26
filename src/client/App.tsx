@@ -182,7 +182,7 @@ export const App: React.FC = () => {
 
           {view === 'studio' && (
             <>
-              <button className="btn-ghost hide-mobile" onClick={() => setView('import')}>
+              <button className="btn-ghost" onClick={() => setView('import')}>
                 <FolderInput size={15} /> 素材库
               </button>
               {draftDetail && draftDetail.version.versionNo > 1 && (

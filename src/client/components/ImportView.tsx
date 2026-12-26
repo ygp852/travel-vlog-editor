@@ -242,6 +242,13 @@ export const ImportView: React.FC<Props> = ({ detail, onRefresh, onEnterStudio, 
             <span>素材时间线（共 {detail.assets.length} 条）</span>
           </h2>
           <div className="asset-list">
+            {detail.assets.length === 0 && (
+              <div style={{ padding: '24px 8px', textAlign: 'center', fontSize: 13, color: 'var(--ink-muted)' }}>
+                {detail.sourceRoots.length > 0
+                  ? '目录已关联，暂未扫描到 .mp4 / .mov 视频。把视频放进该文件夹后点左侧「增量扫描」即可。'
+                  : '先在左侧填入放视频的文件夹路径并点「导入扫描」。'}
+              </div>
+            )}
             {detail.assets.map((a) => (
               <div key={a.id} className="asset-row">
                 <div style={{ minWidth: 0 }}>

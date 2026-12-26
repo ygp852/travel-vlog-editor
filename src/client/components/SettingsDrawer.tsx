@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ExternalLink, FolderOpen, KeyRound, ShieldCheck, Smartphone, Trash2, X } from 'lucide-react';
 import type { SafeSettingsView } from '../../shared/schema';
 import { api, type SettingsBundle } from '../api';
@@ -33,6 +33,23 @@ export const SettingsDrawer: React.FC<Props> = ({ open, bundle, onClose, onUpdat
   const [costThreshold, setCostThreshold] = useState(String(s.costAlertThresholdCny));
   const [jianyingDir, setJianyingDir] = useState(s.jianyingDraftDir);
   const [busy, setBusy] = useState(false);
+
+  // Sync latest server settings whenever the drawer opens (prevents stale form state)
+  useEffect(() => {
+    if (!open) return;
+    setDataDir(s.dataDir);
+    setDirectorProvider(s.directorProvider);
+    setDirectorBaseUrl(s.directorBaseUrl);
+    setDirectorModel(s.directorModel);
+    setDirectorMsg(s.directorVerified ? '已测通 · 正常可用' : '');
+    setMmProvider(s.multimodalProvider);
+    setMmBaseUrl(s.multimodalBaseUrl === 'https://dashscope.aliyuncs.com/compatible-mode/v1' ? '' : s.multimodalBaseUrl);
+    setMmModel(s.multimodalVlModel);
+    setMmMsg(s.multimodalVerified ? '已测通 · 正常可用' : '');
+    setLanEnabled(s.lanEnabled);
+    setCostThreshold(String(s.costAlertThresholdCny));
+    setJianyingDir(s.jianyingDraftDir);
+  }, [open, s]);
 
   if (!open) return null;
 

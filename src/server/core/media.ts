@@ -164,7 +164,7 @@ export async function generateProxy480p(inputPath: string, outputPath: string): 
       '-movflags', '+faststart',
       outputPath,
     ],
-    { timeout: 120000, maxBuffer: 4 * 1024 * 1024 },
+    { timeout: 600000, maxBuffer: 4 * 1024 * 1024 },
   );
 }
 
@@ -187,8 +187,8 @@ export async function extractAudioMp3(inputPath: string, outputPath: string): Pr
   try {
     await execFileAsync(
       getFfmpegBin(),
-      ['-y', '-i', inputPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', '48k', outputPath],
-      { timeout: 60000, maxBuffer: 2 * 1024 * 1024 },
+      ['-y', '-i', inputPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', '24k', outputPath],
+      { timeout: 180000, maxBuffer: 2 * 1024 * 1024 },
     );
     return fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0;
   } catch {

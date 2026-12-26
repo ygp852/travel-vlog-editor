@@ -160,7 +160,7 @@ export const DirectorStudio: React.FC<Props> = ({
       lang: string;
       interimResults: boolean;
       onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-      onerror: () => void;
+      onerror: (ev?: { error?: string }) => void;
       onend: () => void;
       start: () => void;
     };
@@ -170,7 +170,15 @@ export const DirectorStudio: React.FC<Props> = ({
       const spoken = ev.results[0]?.[0]?.transcript ?? '';
       if (spoken) setInstruction((prev) => (prev ? `${prev} ${spoken}` : spoken));
     };
-    rec.onerror = () => setListening(false);
+    rec.onerror = (ev) => {
+      setListening(false);
+      inputRef.current?.focus();
+      if (ev?.error === 'not-allowed') {
+        onToast('请允许浏览器使用麦克风，或直接用系统听写/打字');
+      } else {
+        onToast('浏览器在线语音暂不可用，可按 Mac 键盘听写键（连按两下 Fn）或用手机语音输入');
+      }
+    };
     rec.onend = () => setListening(false);
     rec.start();
   };
@@ -510,7 +518,14 @@ export const DirectorStudio: React.FC<Props> = ({
                 src={proxyUrl}
                 muted={activeClip?.muteVideoOnly}
                 playsInline
-                onEnded={() => setPlaying(false)}
+                onEnded={() => {
+                  if (script && selectedClipIdx < script.clips.length - 1) {
+                    setSelectedClipIdx((prev) => prev + 1);
+                    setTimeout(() => { void videoRef.current?.play(); }, 80);
+                  } else {
+                    setPlaying(false);
+                  }
+                }}
               />
             </>
           ) : (

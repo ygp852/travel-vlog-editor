@@ -360,7 +360,12 @@ export class ExportManager {
 
       let videoMap = '0:v';
       if (assPath) {
-        const escapedAss = assPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+        const escapedAss = assPath
+          .replace(/\\/g, '/')
+          .replace(/:/g, '\\:')
+          .replace(/'/g, "\\'")
+          .replace(/\[/g, '\\[')
+          .replace(/\]/g, '\\]');
         filterParts.push(`[0:v]ass='${escapedAss}'[vout]`);
         videoMap = '[vout]';
       }
@@ -560,6 +565,12 @@ export function buildSafeZoneAss(
     return lines.join('\\N');
   };
 
+  const fontName = process.platform === 'darwin'
+    ? 'PingFang SC'
+    : process.platform === 'win32'
+      ? 'Microsoft YaHei'
+      : 'Noto Sans SC';
+
   const header = `[Script Info]
 ScriptType: v4.00+
 PlayResX: ${playResX}
@@ -568,7 +579,7 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Noto Sans SC,${fontSize},&H00FFFFFF,&H00FFFFFF,&H00141414,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,${marginL},${marginR},${marginV},1
+Style: Default,${fontName},${fontSize},&H00FFFFFF,&H00FFFFFF,&H00141414,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,${marginL},${marginR},${marginV},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`;
