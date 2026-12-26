@@ -7,10 +7,10 @@
   - 第 2 步《PRD详细版.md》（零记忆双盲审完成，4 项 Blocker 与 10 项 Major 全部修补清零，用户已确认）
   - 第 3 步《设计方案.md》、《DESIGN.md》、《tokens.css》与核心抛弃式原型（用户已拍板选定 **方案 A · 浅色导演台**，V1 专注单主题打磨）
   - 第 4 步《TDD验收契约.md》（20 条验收行）
-  - 第 5 步完整实现、全链路验收与零记忆安全复核：L1+L2 全部功能与异常防错代码、`npm run build` 零错、`npm test` 15/15 全绿（含路径遍历与会话吊销回归）、Playwright 桌面+手机非 HTTPS 实拍审图全通过（`output/tests/TDD验收结果.md` 20/20 `pass`）、零记忆安全审计 2 项 P0 + 7 项 P1 全部清零、在线预览 `http://127.0.0.1:3456` 持续运行
-- ▶️ 进行中：等待推送到用户 GitHub 账号 `ygp852`
-- ⏸️ 待办：用户在 2019 款 Mac 填入真实 DeepSeek + 阿里云百炼 Key 与实拍大疆 SD 卡样本首次真跑
-- ❓ 待确认：推送 GitHub `ygp852` 账号仓库权限（本机 `gh` 当前登录为 `jicheng692-jicheng`）
+  - 第 5 步完整实现、全链路验收、零记忆安全复核与 GitHub 上传：全部源码、文档与 20/20 TDD 验收证据已推送至 `https://github.com/ygp852/travel-vlog-editor`（`master` 分支）
+- ▶️ 进行中：等待用户在 2020 款 MacBook Pro 13"（i5 / 16GB / macOS 14.6.1 / 250GB 空余）拉取运行并首跑大疆真素材
+- ⏸️ 待办：根据用户 Mac 真机导出耗时体感按需开启 `h264_videotoolbox` 硬件加速
+- ❓ 待确认：无
 
 ## 关键决策记录
 - 独立建项｜背景：用户要求单独新建子目录不混入其他项目｜结论：新建 `/home/t3svc/play/w6/travel-vlog-editor` 本地 Git 仓库｜来源：用户
