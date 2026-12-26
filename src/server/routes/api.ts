@@ -224,7 +224,10 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
       multimodalVlModel: body.model,
     });
     const res = await testMultimodalConnection(ctx.config.getSecrets());
-    ctx.config.updateSecrets({ multimodalVerified: res.ok });
+    ctx.config.updateSecrets({
+      multimodalVerified: res.ok,
+      multimodalVlModel: res.resolvedModel,
+    });
     return c.json({ ...res, settings: ctx.config.toSafeView() }, res.ok ? 200 : 400);
   });
 

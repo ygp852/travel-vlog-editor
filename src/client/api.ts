@@ -80,7 +80,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    throw new ApiRequestError(res.status, String(data.error ?? `请求失败 (${res.status})`), data);
+    throw new ApiRequestError(res.status, String(data.error ?? data.message ?? `请求失败 (${res.status})`), data);
   }
   return data as T;
 }

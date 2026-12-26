@@ -104,7 +104,9 @@ export async function testDirectorConnection(secrets: StoredSecrets): Promise<{ 
   }
 }
 
-export async function testMultimodalConnection(secrets: StoredSecrets): Promise<{ ok: boolean; message: string }> {
+export async function testMultimodalConnection(
+  secrets: StoredSecrets,
+): Promise<{ ok: boolean; message: string; resolvedModel?: string }> {
   if (!secrets.multimodalApiKey) {
     return { ok: false, message: '请先填入多模态听看 API Key' };
   }
@@ -117,18 +119,42 @@ export async function testMultimodalConnection(secrets: StoredSecrets): Promise<
       message: '检测到新版百炼空间密钥（sk-ws- 开头），请把百炼弹窗里的「OpenAI 兼容地址」粘进下方地址框后再测通。',
     };
   }
-  try {
-    const client = createOpenAIClient(secrets.multimodalApiKey, secrets.multimodalBaseUrl);
-    await client.chat.completions.create({
-      model: secrets.multimodalVlModel || 'qwen-vl-max',
-      messages: [{ role: 'user', content: 'ping' }],
-      max_tokens: 8,
-    });
-    return { ok: true, message: `已测通 · ${secrets.multimodalProvider === 'dashscope' ? '阿里云百炼' : secrets.multimodalProvider === 'doubao' ? '火山引擎豆包' : '自定义多模态'}正常可用` };
-  } catch (err) {
-    const ae = classifyError('多模态听看服务', err, [secrets.multimodalApiKey]);
-    return { ok: false, message: ae.message };
+
+  const client = createOpenAIClient(secrets.multimodalApiKey, secrets.multimodalBaseUrl);
+  const candidates = secrets.multimodalProvider === 'dashscope'
+    ? Array.from(new Set([
+        secrets.multimodalVlModel && secrets.multimodalVlModel !== 'qwen-vl-max-latest'
+          ? secrets.multimodalVlModel
+          : 'qwen-vl-max',
+        'qwen-vl-max',
+        'qwen3-vl-plus',
+        'qwen-vl-plus',
+      ]))
+    : [secrets.multimodalVlModel || 'qwen-vl-max'];
+
+  let lastErr: unknown = null;
+  for (const model of candidates) {
+    try {
+      await client.chat.completions.create({
+        model,
+        messages: [{ role: 'user', content: 'ping' }],
+        max_tokens: 8,
+      });
+      return {
+        ok: true,
+        resolvedModel: model,
+        message: `已测通 · ${secrets.multimodalProvider === 'dashscope' ? `阿里云百炼（${model}）` : secrets.multimodalProvider === 'doubao' ? '火山引擎豆包' : '自定义多模态'}正常可用`,
+      };
+    } catch (err) {
+      lastErr = err;
+      const status = typeof err === 'object' && err !== null && 'status' in err ? Number((err as { status: unknown }).status) : 500;
+      if (status === 401 || status === 403 || status === 429) {
+        break;
+      }
+    }
   }
+  const ae = classifyError('多模态听看服务', lastErr, [secrets.multimodalApiKey]);
+  return { ok: false, message: ae.message };
 }
 
 export interface AsrSegmentResult {

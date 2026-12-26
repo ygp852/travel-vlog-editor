@@ -91,7 +91,13 @@ export class AppConfigManager {
     }
     try {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<StoredSecrets>;
-      return { ...DEFAULT_SECRETS, ...raw };
+      const merged = { ...DEFAULT_SECRETS, ...raw };
+      // Auto-migrate legacy DashScope defaults to 2026 Bailian workspace models
+      if (merged.multimodalProvider === 'dashscope') {
+        if (merged.multimodalVlModel === 'qwen-vl-max-latest') merged.multimodalVlModel = 'qwen-vl-max';
+        if (merged.multimodalAsrModel === 'paraformer-v2') merged.multimodalAsrModel = 'qwen3-asr-flash';
+      }
+      return merged;
     } catch {
       return { ...DEFAULT_SECRETS };
     }
