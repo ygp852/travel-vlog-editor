@@ -204,7 +204,17 @@ export const ImportView: React.FC<Props> = ({ detail, onRefresh, onEnterStudio, 
                   <button className="btn-subtle" onClick={() => { setRebindId(sr.id); setRebindPath(sr.rootPath); }}>
                     换机重绑
                   </button>
-                  <button className="btn-subtle" onClick={() => api.rescanSourceRoot(detail.album.id, sr.id).then(onRefresh)}>
+                  <button
+                    className="btn-subtle"
+                    onClick={() => {
+                      void api.rescanSourceRoot(detail.album.id, sr.id)
+                        .then(async (res) => {
+                          await onRefresh();
+                          onToast(`增量扫描完成：新增 ${res.scan.addedCount} 条，跳过 ${res.scan.skippedDuplicates} 条`);
+                        })
+                        .catch((err) => onToast(err instanceof Error ? err.message : '增量扫描失败'));
+                    }}
+                  >
                     增量扫描
                   </button>
                 </div>

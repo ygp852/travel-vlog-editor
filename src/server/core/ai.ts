@@ -108,10 +108,19 @@ export async function testMultimodalConnection(secrets: StoredSecrets): Promise<
   if (!secrets.multimodalApiKey) {
     return { ok: false, message: '请先填入多模态听看 API Key' };
   }
+  if (
+    secrets.multimodalApiKey.startsWith('sk-ws-') &&
+    secrets.multimodalBaseUrl.includes('dashscope.aliyuncs.com')
+  ) {
+    return {
+      ok: false,
+      message: '检测到新版百炼空间密钥（sk-ws- 开头），请把百炼弹窗里的「OpenAI 兼容地址」粘进下方地址框后再测通。',
+    };
+  }
   try {
     const client = createOpenAIClient(secrets.multimodalApiKey, secrets.multimodalBaseUrl);
     await client.chat.completions.create({
-      model: secrets.multimodalVlModel || 'qwen-vl-max-latest',
+      model: secrets.multimodalVlModel || 'qwen-vl-max',
       messages: [{ role: 'user', content: 'ping' }],
       max_tokens: 8,
     });
@@ -130,8 +139,30 @@ export interface AsrSegmentResult {
   isSilence: boolean;
 }
 
+function splitTranscriptIntoTimedSegments(fullText: string, durationMs: number): AsrSegmentResult[] {
+  const cleaned = fullText.trim();
+  if (!cleaned) return [];
+  const rawParts = cleaned.split(/(?<=[。！？!?])/).map((s) => s.trim()).filter(Boolean);
+  const parts = rawParts.length > 0 ? rawParts : [cleaned];
+  const totalChars = Math.max(1, parts.reduce((sum, s) => sum + s.length, 0));
+  const out: AsrSegmentResult[] = [];
+  let cursorMs = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]!;
+    const shareMs = i === parts.length - 1
+      ? Math.max(300, durationMs - cursorMs)
+      : Math.max(300, Math.round((p.length / totalChars) * durationMs));
+    const endMs = Math.min(durationMs, cursorMs + shareMs);
+    out.push({ startMs: cursorMs, endMs: Math.max(cursorMs + 200, endMs), text: p, words: [], isSilence: false });
+    cursorMs = endMs;
+  }
+  return out;
+}
+
 /**
- * Direct binary/multipart audio upload ASR (no external OSS or public URL required!).
+ * Direct binary/base64 audio ASR (no external OSS or public URL required!).
+ * Automatically adapts to Alibaba Bailian official compatible-mode `chat.completions` (`input_audio` + `qwen3-asr-flash`)
+ * as well as standard OpenAI `/audio/transcriptions` multipart endpoints.
  */
 export async function transcribeAudioDirect(
   audioPath: string,
@@ -142,10 +173,36 @@ export async function transcribeAudioDirect(
     throw new AiApiError('语音转写服务', 401, '未配置多模态 API Key');
   }
   const client = createOpenAIClient(secrets.multimodalApiKey, secrets.multimodalBaseUrl);
+  const isAliyunBailian =
+    secrets.multimodalBaseUrl.includes('aliyuncs.com') ||
+    secrets.multimodalApiKey.startsWith('sk-ws-');
+
   try {
+    if (isAliyunBailian) {
+      const b64 = fs.readFileSync(audioPath).toString('base64');
+      const dataUri = `data:audio/mpeg;base64,${b64}`;
+      const res = await client.chat.completions.create({
+        model: secrets.multimodalAsrModel || 'qwen3-asr-flash',
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'input_audio',
+                input_audio: { data: dataUri },
+              },
+            ] as unknown as string,
+          },
+        ],
+        stream: false,
+      });
+      const text = (res.choices[0]?.message?.content ?? '').trim();
+      return splitTranscriptIntoTimedSegments(text, durationMs);
+    }
+
     const res = await client.audio.transcriptions.create({
       file: fs.createReadStream(audioPath),
-      model: secrets.multimodalAsrModel || 'paraformer-v2',
+      model: secrets.multimodalAsrModel || 'qwen3-asr-flash',
       response_format: 'verbose_json',
     } as Parameters<typeof client.audio.transcriptions.create>[0]);
 
@@ -218,7 +275,7 @@ export async function analyzeKeyframeBase64(
   const client = createOpenAIClient(secrets.multimodalApiKey, secrets.multimodalBaseUrl);
   try {
     const res = await client.chat.completions.create({
-      model: secrets.multimodalVlModel || 'qwen-vl-max-latest',
+      model: secrets.multimodalVlModel || 'qwen-vl-max',
       messages: [
         {
           role: 'user',

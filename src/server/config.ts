@@ -35,8 +35,8 @@ const DEFAULT_SECRETS: StoredSecrets = {
   multimodalProvider: 'dashscope',
   multimodalApiKey: '',
   multimodalBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-  multimodalAsrModel: 'paraformer-v2',
-  multimodalVlModel: 'qwen-vl-max-latest',
+  multimodalAsrModel: 'qwen3-asr-flash',
+  multimodalVlModel: 'qwen-vl-max',
   multimodalVerified: false,
 
   localAsrFallback: false,
@@ -139,8 +139,8 @@ export class AppConfigManager {
       next.multimodalProvider = patch.multimodalProvider;
       if (mmPresetChanged && patch.multimodalProvider === 'dashscope') {
         if (patch.multimodalBaseUrl === undefined) next.multimodalBaseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
-        if (patch.multimodalAsrModel === undefined) next.multimodalAsrModel = 'paraformer-v2';
-        if (patch.multimodalVlModel === undefined) next.multimodalVlModel = 'qwen-vl-max-latest';
+        if (patch.multimodalAsrModel === undefined) next.multimodalAsrModel = 'qwen3-asr-flash';
+        if (patch.multimodalVlModel === undefined) next.multimodalVlModel = 'qwen-vl-max';
       } else if (mmPresetChanged && patch.multimodalProvider === 'doubao') {
         if (patch.multimodalBaseUrl === undefined) next.multimodalBaseUrl = 'https://ark.cn-beijing.volces.com/api/v3';
         if (patch.multimodalAsrModel === undefined) next.multimodalAsrModel = 'doubao-asr';

@@ -22,7 +22,9 @@ export const SettingsDrawer: React.FC<Props> = ({ open, bundle, onClose, onUpdat
 
   const [mmProvider, setMmProvider] = useState<'dashscope' | 'doubao' | 'custom'>(s.multimodalProvider);
   const [mmKey, setMmKey] = useState('');
-  const [mmBaseUrl, setMmBaseUrl] = useState(s.multimodalBaseUrl);
+  const [mmBaseUrl, setMmBaseUrl] = useState(
+    s.multimodalBaseUrl === 'https://dashscope.aliyuncs.com/compatible-mode/v1' ? '' : s.multimodalBaseUrl,
+  );
   const [mmModel, setMmModel] = useState(s.multimodalVlModel);
   const [mmMsg, setMmMsg] = useState(s.multimodalVerified ? '已测通 · 正常可用' : '');
 
@@ -45,7 +47,11 @@ export const SettingsDrawer: React.FC<Props> = ({ open, bundle, onClose, onUpdat
         directorModel: directorProvider === 'custom' ? directorModel : undefined,
         multimodalProvider: mmProvider,
         multimodalApiKey: mmKey || undefined,
-        multimodalBaseUrl: mmProvider === 'custom' ? mmBaseUrl : undefined,
+        multimodalBaseUrl: mmProvider === 'dashscope'
+          ? (mmBaseUrl.trim() || 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+          : mmProvider === 'custom'
+            ? mmBaseUrl
+            : undefined,
         multimodalVlModel: mmProvider === 'custom' ? mmModel : undefined,
         costAlertThresholdCny: Number(costThreshold) || 10,
         lanEnabled,
@@ -80,7 +86,11 @@ export const SettingsDrawer: React.FC<Props> = ({ open, bundle, onClose, onUpdat
             target,
             provider: mmProvider,
             apiKey: mmKey || undefined,
-            baseUrl: mmProvider === 'custom' ? mmBaseUrl : undefined,
+            baseUrl: mmProvider === 'dashscope'
+              ? (mmBaseUrl.trim() || 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+              : mmProvider === 'custom'
+                ? mmBaseUrl
+                : undefined,
             model: mmProvider === 'custom' ? mmModel : undefined,
           };
       const res = await api.testConnection(payload);
@@ -202,6 +212,19 @@ export const SettingsDrawer: React.FC<Props> = ({ open, bundle, onClose, onUpdat
               测试连接
             </button>
           </div>
+          {mmProvider === 'dashscope' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <input
+                className="text-input"
+                value={mmBaseUrl}
+                onChange={(e) => setMmBaseUrl(e.target.value)}
+                placeholder="粘贴百炼弹窗里的「OpenAI 兼容地址」（sk-ws- 密钥必填）"
+              />
+              <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                新版百炼空间密钥（sk-ws- 开头）请把弹窗里的「OpenAI 兼容地址」贴在上面，老版保持默认即可。
+              </span>
+            </div>
+          )}
           {mmMsg && (
             <div style={{ fontSize: 12.5, fontWeight: 600, color: mmMsg.includes('失败') ? 'var(--signal-record)' : 'var(--signal-ok)', display: 'flex', alignItems: 'center', gap: 5 }}>
               <CheckCircle2 size={14} /> {mmMsg}
