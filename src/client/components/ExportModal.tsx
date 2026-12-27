@@ -7,16 +7,33 @@ interface Props {
   open: boolean;
   albumId: string;
   draftId: string;
+  latestExportJob?: JobRecord | null;
   settings: SafeSettingsView;
+  onExportFinished?: () => void;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
 
-export const ExportModal: React.FC<Props> = ({ open, albumId, draftId, settings, onClose, onToast }) => {
-  const [job, setJob] = useState<JobRecord | null>(null);
+export const ExportModal: React.FC<Props> = ({
+  open,
+  albumId,
+  draftId,
+  latestExportJob,
+  settings,
+  onExportFinished,
+  onClose,
+  onToast,
+}) => {
+  const [job, setJob] = useState<JobRecord | null>(latestExportJob ?? null);
   const [error, setError] = useState('');
   const [jyPath, setJyPath] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (open && latestExportJob && (!job || job.id === latestExportJob.id || job.status !== 'running')) {
+      setJob(latestExportJob);
+    }
+  }, [open, latestExportJob]);
 
   useEffect(() => {
     if (!open || !job || job.status !== 'running') return;
@@ -24,12 +41,15 @@ export const ExportModal: React.FC<Props> = ({ open, albumId, draftId, settings,
       try {
         const res = await api.getJob(job.id);
         setJob(res.job);
+        if (res.job.status === 'completed' || res.job.status === 'failed' || res.job.status === 'cancelled') {
+          onExportFinished?.();
+        }
       } catch {
         // ignore poll error
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [open, job]);
+  }, [open, job, onExportFinished]);
 
   if (!open) return null;
 

@@ -7,6 +7,7 @@ import { DirectorStudio } from './components/DirectorStudio';
 import { ExportModal } from './components/ExportModal';
 import { ImportView } from './components/ImportView';
 import { SettingsDrawer } from './components/SettingsDrawer';
+import { WorkflowStepper } from './components/WorkflowStepper';
 
 type RouteView = 'albums' | 'import' | 'studio';
 
@@ -23,6 +24,7 @@ export const App: React.FC = () => {
   const [draftDetail, setDraftDetail] = useState<DraftDetail | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [directorBusy, setDirectorBusy] = useState(false);
   const [toast, setToast] = useState('');
 
   const showToast = useCallback((msg: string) => {
@@ -202,6 +204,18 @@ export const App: React.FC = () => {
         </div>
       </header>
 
+      {view !== 'albums' && albumDetail && (
+        <WorkflowStepper
+          view={view}
+          albumDetail={albumDetail}
+          draftDetail={draftDetail}
+          directorBusy={directorBusy}
+          onGoImport={() => setView('import')}
+          onGoStudio={() => setView('studio')}
+          onOpenExport={() => setExportOpen(true)}
+        />
+      )}
+
       {view === 'albums' && bundle && (
         <AlbumGrid
           albums={albums}
@@ -227,6 +241,8 @@ export const App: React.FC = () => {
           draftDetail={draftDetail}
           musicTracks={bundle.musicTracks}
           onDraftChanged={(did) => loadAlbum(albumDetail.album.id, did)}
+          onBusyChange={setDirectorBusy}
+          onOpenExport={() => setExportOpen(true)}
           onToast={showToast}
         />
       )}
@@ -246,7 +262,12 @@ export const App: React.FC = () => {
           open={exportOpen}
           albumId={albumDetail.album.id}
           draftId={draftDetail.draft.id}
+          latestExportJob={albumDetail.latestExportJob}
           settings={bundle.settings}
+          onExportFinished={() => {
+            void loadAlbum(albumDetail.album.id, draftDetail.draft.id);
+            void loadCore();
+          }}
           onClose={() => setExportOpen(false)}
           onToast={showToast}
         />

@@ -28,10 +28,15 @@ function formatDuration(ms: number): string {
 }
 
 function statusMeta(a: AlbumSummary): { text: string; color: string } {
-  if (a.status === 'indexing') return { text: `建库中 ${a.indexedCount}/${a.assetCount}`, color: 'var(--signal-broll)' };
+  if (a.status === 'indexing') return { text: `第 2/4 步 · 建库中 ${a.indexedCount}/${a.assetCount}`, color: 'var(--signal-broll)' };
+  if (a.exportCount > 0) return { text: `已完成 · 已导出 ${a.exportCount} 条成片`, color: 'var(--signal-ok)' };
   if (a.status === 'partial_ready') return { text: `部分就绪 · ${a.failedCount} 条失败`, color: 'var(--signal-broll)' };
-  if (a.status === 'ready') return { text: `已建库 · ${a.draftCount} 份草稿`, color: 'var(--signal-ok)' };
-  return { text: '待导入素材', color: 'var(--ink-muted)' };
+  if (a.status === 'ready') {
+    return a.draftCount > 0
+      ? { text: `第 3/4 步 · 已出 ${a.draftCount} 份初稿（待导出）`, color: 'var(--accent)' }
+      : { text: '第 2/4 步 · 已建库（待进导演台）', color: 'var(--signal-ok)' };
+  }
+  return { text: '第 1/4 步 · 待导入素材', color: 'var(--ink-muted)' };
 }
 
 export const AlbumGrid: React.FC<Props> = ({ albums, dataDir, onSelectAlbum, onRefresh, onToast }) => {

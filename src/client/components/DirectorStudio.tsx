@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Keyboard, Mic, Music, Pause, Play, RefreshCw, Send, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { Keyboard, Loader2, Mic, Music, Pause, Play, RefreshCw, Send, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import type {
   AspectRatio,
   CleanPace,
@@ -17,6 +17,8 @@ interface Props {
   draftDetail: DraftDetail | null;
   musicTracks: MusicTrack[];
   onDraftChanged: (draftId: string) => Promise<void>;
+  onBusyChange?: (busy: boolean) => void;
+  onOpenExport?: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -82,6 +84,8 @@ export const DirectorStudio: React.FC<Props> = ({
   draftDetail,
   musicTracks,
   onDraftChanged,
+  onBusyChange,
+  onOpenExport,
   onToast,
 }) => {
   const [refineTab, setRefineTab] = useState<'script' | 'cards'>('script');
@@ -104,11 +108,16 @@ export const DirectorStudio: React.FC<Props> = ({
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const bgmRef = useRef<HTMLAudioElement | null>(null);
   const isSecureVoiceContext = typeof window !== 'undefined' && Boolean(window.isSecureContext);
 
   const script = draftDetail?.version.content ?? null;
   const assetsById = new Map<string, MediaAssetRecord>(albumDetail.assets.map((a) => [a.id, a]));
   const activeClip = script?.clips[selectedClipIdx] ?? script?.clips[0] ?? null;
+
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
 
   useEffect(() => {
     if (draftDetail) {
@@ -364,15 +373,36 @@ export const DirectorStudio: React.FC<Props> = ({
   const displayAsset = displayAssetId ? assetsById.get(displayAssetId) ?? null : null;
   const proxyUrl = displayAsset?.proxyRelPath ? `/media/proxy/${albumDetail.album.id}/${displayAsset.proxyRelPath.split('/').pop()}` : null;
   const curTrack = musicTracks.find((t) => t.id === script?.musicTrackId) ?? musicTracks[0];
+  const effectiveMusicMode = script?.musicMode ?? musicMode;
+  const bgmUrl = effectiveMusicMode === 'builtin' && curTrack ? `/media/music/${encodeURIComponent(curTrack.id)}` : null;
   const facePos = `${Math.round((displayAsset?.faceCenterX ?? 0.5) * 100)}% ${Math.round((displayAsset?.faceCenterY ?? 0.45) * 100)}%`;
+
+  // Keep preview BGM synchronized with video playback and mode toggles
+  useEffect(() => {
+    const audio = bgmRef.current;
+    if (!audio) return;
+    audio.volume = 0.32;
+    if (!playing || effectiveMusicMode !== 'builtin' || !bgmUrl) {
+      audio.pause();
+    } else {
+      void audio.play().catch(() => {
+        // Browser autoplay policy fallback
+      });
+    }
+  }, [playing, effectiveMusicMode, bgmUrl]);
 
   const togglePlay = () => {
     if (!videoRef.current) return;
     if (videoRef.current.paused) {
       void videoRef.current.play();
+      if (bgmRef.current && effectiveMusicMode === 'builtin' && bgmUrl) {
+        bgmRef.current.volume = 0.32;
+        void bgmRef.current.play().catch(() => {});
+      }
       setPlaying(true);
     } else {
       videoRef.current.pause();
+      bgmRef.current?.pause();
       setPlaying(false);
     }
   };
@@ -423,6 +453,20 @@ export const DirectorStudio: React.FC<Props> = ({
               {m.text}
             </div>
           ))}
+
+          {busy && (
+            <div className="msg ai" style={{ display: 'flex', alignItems: 'center', gap: 8, border: '1px solid var(--border-strong)', background: 'var(--bg-surface)' }}>
+              <Loader2 size={15} className="spin" style={{ color: 'var(--accent)', flexShrink: 0 }} />
+              <span>AI 导演正在为你选镜、编排节奏与写字幕（约 5–15 秒）…</span>
+            </div>
+          )}
+
+          {draftDetail && !busy && onOpenExport && (
+            <div style={{ fontSize: 12, color: 'var(--ink-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '8px 10px', borderRadius: 10, background: 'var(--bg-canvas)', border: '1px dashed var(--border-strong)' }}>
+              <span>当前是第 v{draftDetail.version.versionNo} 版剪辑初稿，满意后点右侧导出 MP4。</span>
+              <button type="button" className="btn-subtle" onClick={onOpenExport}>去导出</button>
+            </div>
+          )}
 
           {pendingConflict && (
             <div className="diff-card" data-testid="conflict-card">
@@ -523,10 +567,13 @@ export const DirectorStudio: React.FC<Props> = ({
                     setSelectedClipIdx((prev) => prev + 1);
                     setTimeout(() => { void videoRef.current?.play(); }, 80);
                   } else {
+                    bgmRef.current?.pause();
+                    if (bgmRef.current) bgmRef.current.currentTime = 0;
                     setPlaying(false);
                   }
                 }}
               />
+              {bgmUrl && <audio ref={bgmRef} src={bgmUrl} loop preload="auto" />}
             </>
           ) : (
             <svg className="monitor-video" viewBox="0 0 360 640" preserveAspectRatio="xMidYMid slice">
@@ -578,11 +625,37 @@ export const DirectorStudio: React.FC<Props> = ({
           <div className="audio-bar">
             <div className="audio-meta">
               <Music size={15} style={{ flexShrink: 0 }} />
-              <span>
-                {(script?.musicMode ?? musicMode) === 'clean'
-                  ? `净音留空 · ${(script?.cleanPace ?? cleanPace) === 'calm' ? '舒缓' : '轻快'}（视频号配歌）`
-                  : `《${curTrack?.title ?? '高原午后'}》· 自动压低人声`}
-              </span>
+              {effectiveMusicMode === 'clean' ? (
+                <span>
+                  净音留空 · {(script?.cleanPace ?? cleanPace) === 'calm' ? '舒缓' : '轻快'}（视频号配歌）
+                </span>
+              ) : (
+                <select
+                  aria-label="选择背景配乐"
+                  value={curTrack?.id ?? ''}
+                  onChange={(e) => {
+                    if (script) void handleToggleGlobal({ musicTrackId: e.target.value });
+                  }}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--ink-primary)',
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    fontFamily: 'var(--font-sans)',
+                    minWidth: 0,
+                    maxWidth: '100%',
+                    cursor: 'pointer',
+                    outline: 'none',
+                  }}
+                >
+                  {musicTracks.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      《{t.title}》({t.mood})
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
             <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
               <button
