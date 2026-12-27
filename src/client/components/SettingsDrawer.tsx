@@ -111,8 +111,13 @@ export const SettingsDrawer: React.FC<Props> = ({ open, bundle, onClose, onUpdat
             model: mmProvider === 'custom' ? mmModel : undefined,
           };
       const res = await api.testConnection(payload);
-      if (target === 'director') setDirectorMsg(res.message);
-      else setMmMsg(res.message);
+      if (target === 'director') {
+        setDirectorMsg(res.message);
+        setDirectorKey('');
+      } else {
+        setMmMsg(res.message);
+        setMmKey('');
+      }
       await onUpdated();
     } catch (e) {
       const msg = e instanceof Error ? e.message : '连接失败';

@@ -134,8 +134,11 @@ export class AppConfigManager {
       }
     }
     if (patch.directorApiKey !== undefined && patch.directorApiKey.trim() !== '') {
-      next.directorApiKey = patch.directorApiKey.trim();
-      next.directorVerified = false;
+      const trimmed = patch.directorApiKey.trim();
+      if (trimmed !== this.secrets.directorApiKey) {
+        next.directorApiKey = trimmed;
+        next.directorVerified = false;
+      }
     }
     if (patch.directorBaseUrl !== undefined) next.directorBaseUrl = patch.directorBaseUrl.trim();
     if (patch.directorModel !== undefined) next.directorModel = patch.directorModel.trim();
@@ -154,8 +157,11 @@ export class AppConfigManager {
       }
     }
     if (patch.multimodalApiKey !== undefined && patch.multimodalApiKey.trim() !== '') {
-      next.multimodalApiKey = patch.multimodalApiKey.trim();
-      next.multimodalVerified = false;
+      const trimmed = patch.multimodalApiKey.trim();
+      if (trimmed !== this.secrets.multimodalApiKey) {
+        next.multimodalApiKey = trimmed;
+        next.multimodalVerified = false;
+      }
     }
     if (patch.multimodalBaseUrl !== undefined) next.multimodalBaseUrl = patch.multimodalBaseUrl.trim();
     if (patch.multimodalAsrModel !== undefined) next.multimodalAsrModel = patch.multimodalAsrModel.trim();
