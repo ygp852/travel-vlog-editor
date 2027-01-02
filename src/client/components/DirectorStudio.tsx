@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, Loader2, Mic, Music, Pause, Play, RefreshCw, Send, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import type {
   AspectRatio,
@@ -79,6 +79,16 @@ function formatSec(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
+interface TimelineSlice {
+  clipIdx: number;
+  rangeIdx: number;
+  clip: ScriptClip;
+  sourceStartSec: number;
+  sourceEndSec: number;
+  timelineStartSec: number;
+  timelineEndSec: number;
+}
+
 export const DirectorStudio: React.FC<Props> = ({
   albumDetail,
   draftDetail,
@@ -90,6 +100,8 @@ export const DirectorStudio: React.FC<Props> = ({
 }) => {
   const [refineTab, setRefineTab] = useState<'script' | 'cards'>('script');
   const [selectedClipIdx, setSelectedClipIdx] = useState(0);
+  const [activeSliceIdx, setActiveSliceIdx] = useState(0);
+  const [playheadSec, setPlayheadSec] = useState(0);
   const [instruction, setInstruction] = useState('');
   const [tier, setTier] = useState<'short' | 'long'>('long');
   const [aspect, setAspect] = useState<AspectRatio>('9:16');
@@ -109,16 +121,61 @@ export const DirectorStudio: React.FC<Props> = ({
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const blurBgRef = useRef<HTMLVideoElement | null>(null);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
+  const pendingSeekSecRef = useRef<number | null>(null);
+  const isPlayingRef = useRef(false);
   const isSecureVoiceContext = typeof window !== 'undefined' && Boolean(window.isSecureContext);
 
   const script = draftDetail?.version.content ?? null;
-  const assetsById = new Map<string, MediaAssetRecord>(albumDetail.assets.map((a) => [a.id, a]));
-  const activeClip = script?.clips[selectedClipIdx] ?? script?.clips[0] ?? null;
+  const assetsById = useMemo(
+    () => new Map<string, MediaAssetRecord>(albumDetail.assets.map((a) => [a.id, a])),
+    [albumDetail.assets],
+  );
+
+  // Build exact virtual timeline from kept ranges (respects AI trims, sentence deletions & B-roll overlays)
+  const timelineSlices = useMemo<TimelineSlice[]>(() => {
+    if (!script) return [];
+    const out: TimelineSlice[] = [];
+    let cursor = 0;
+    script.clips.forEach((clip, clipIdx) => {
+      const ranges = clip.keepRanges.length > 0
+        ? clip.keepRanges
+        : [{ startMs: clip.sourceInMs, endMs: clip.sourceOutMs }];
+      ranges.forEach((r, rangeIdx) => {
+        const durSec = Math.max(0.3, (r.endMs - r.startMs) / 1000);
+        const overlay = rangeIdx === 0 ? clip.brollOverlays[0] : undefined;
+        const sourceStartSec = overlay ? overlay.sourceInMs / 1000 : r.startMs / 1000;
+        const sourceEndSec = overlay
+          ? Math.min(overlay.sourceOutMs / 1000, sourceStartSec + durSec)
+          : r.endMs / 1000;
+        out.push({
+          clipIdx,
+          rangeIdx,
+          clip,
+          sourceStartSec: Math.max(0, sourceStartSec),
+          sourceEndSec: Math.max(sourceStartSec + 0.3, sourceEndSec),
+          timelineStartSec: cursor,
+          timelineEndSec: cursor + durSec,
+        });
+        cursor += durSec;
+      });
+    });
+    return out;
+  }, [script]);
+
+  const totalDurSec = timelineSlices.length > 0 ? timelineSlices[timelineSlices.length - 1]!.timelineEndSec : 0;
+  const safeSliceIdx = Math.min(activeSliceIdx, Math.max(0, timelineSlices.length - 1));
+  const activeSlice = timelineSlices[safeSliceIdx] ?? null;
+  const activeClip = activeSlice?.clip ?? script?.clips[selectedClipIdx] ?? script?.clips[0] ?? null;
 
   useEffect(() => {
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
+
+  useEffect(() => {
+    isPlayingRef.current = playing;
+  }, [playing]);
 
   useEffect(() => {
     if (draftDetail) {
@@ -137,19 +194,14 @@ export const DirectorStudio: React.FC<Props> = ({
         },
       ]);
       setSelectedClipIdx(0);
+      setActiveSliceIdx(0);
+      setPlayheadSec(0);
+      setPlaying(false);
+      isPlayingRef.current = false;
+      videoRef.current?.pause();
+      bgmRef.current?.pause();
     }
   }, [draftDetail?.draft.id, draftDetail?.version.versionNo]);
-
-  const totalDurSec = script
-    ? Math.round(
-        script.clips.reduce((sum, c) => {
-          const dur = c.keepRanges.length > 0
-            ? c.keepRanges.reduce((rs, r) => rs + (r.endMs - r.startMs), 0)
-            : c.sourceOutMs - c.sourceInMs;
-          return sum + Math.max(0, dur);
-        }, 0) / 1000,
-      )
-    : 0;
 
   const handleVoicePress = () => {
     // Non-HTTPS LAN mobile browser: smoothly focus text input to invoke native Android keyboard dictation!
@@ -370,13 +422,37 @@ export const DirectorStudio: React.FC<Props> = ({
   };
 
   // Resolve active display asset (upper B-roll overlay if present, else main clip)
-  const displayAssetId = activeClip?.brollOverlays[0]?.assetId ?? activeClip?.assetId ?? null;
+  const displayAssetId = activeSlice?.rangeIdx === 0 && activeClip?.brollOverlays[0]
+    ? activeClip.brollOverlays[0].assetId
+    : activeClip?.assetId ?? null;
   const displayAsset = displayAssetId ? assetsById.get(displayAssetId) ?? null : null;
   const proxyUrl = displayAsset?.proxyRelPath ? `/media/proxy/${albumDetail.album.id}/${displayAsset.proxyRelPath.split('/').pop()}` : null;
   const curTrack = musicTracks.find((t) => t.id === script?.musicTrackId) ?? musicTracks[0];
   const effectiveMusicMode = script?.musicMode ?? musicMode;
   const bgmUrl = effectiveMusicMode === 'builtin' && curTrack ? `/media/music/${encodeURIComponent(curTrack.id)}` : null;
   const facePos = `${Math.round((displayAsset?.faceCenterX ?? 0.5) * 100)}% ${Math.round((displayAsset?.faceCenterY ?? 0.45) * 100)}%`;
+
+  // Seek video cleanly whenever active slice or proxyUrl changes
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || !activeSlice) return;
+    const targetSec = pendingSeekSecRef.current ?? activeSlice.sourceStartSec;
+    if (vid.readyState >= 1) {
+      pendingSeekSecRef.current = null;
+      if (Math.abs(vid.currentTime - targetSec) > 0.12) {
+        try { vid.currentTime = targetSec; } catch { /* ignore */ }
+      }
+      if (blurBgRef.current && blurBgRef.current.readyState >= 1) {
+        try { blurBgRef.current.currentTime = targetSec; } catch { /* ignore */ }
+      }
+      if (isPlayingRef.current) {
+        void vid.play().catch(() => {});
+        void blurBgRef.current?.play().catch(() => {});
+      }
+    } else {
+      pendingSeekSecRef.current = targetSec;
+    }
+  }, [safeSliceIdx, proxyUrl, draftDetail?.version.versionNo]);
 
   // Keep preview BGM synchronized with video playback and mode toggles
   useEffect(() => {
@@ -392,22 +468,104 @@ export const DirectorStudio: React.FC<Props> = ({
     }
   }, [playing, auditioningBgm, effectiveMusicMode, bgmUrl]);
 
+  const jumpToClip = (clipIdx: number) => {
+    const targetSliceIdx = timelineSlices.findIndex((s) => s.clipIdx === clipIdx);
+    const idx = targetSliceIdx >= 0 ? targetSliceIdx : 0;
+    const slice = timelineSlices[idx];
+    setSelectedClipIdx(clipIdx);
+    setActiveSliceIdx(idx);
+    if (slice) {
+      pendingSeekSecRef.current = slice.sourceStartSec;
+      setPlayheadSec(slice.timelineStartSec);
+    }
+  };
+
+  const handleScrub = (targetTimelineSec: number) => {
+    if (timelineSlices.length === 0) return;
+    const clamped = Math.max(0, Math.min(totalDurSec, targetTimelineSec));
+    let idx = timelineSlices.findIndex((s) => clamped >= s.timelineStartSec && clamped <= s.timelineEndSec);
+    if (idx < 0) idx = timelineSlices.length - 1;
+    const slice = timelineSlices[idx]!;
+    const offsetInSlice = Math.max(0, clamped - slice.timelineStartSec);
+    const sourceSec = Math.min(slice.sourceEndSec - 0.05, slice.sourceStartSec + offsetInSlice);
+
+    pendingSeekSecRef.current = sourceSec;
+    setActiveSliceIdx(idx);
+    setSelectedClipIdx(slice.clipIdx);
+    setPlayheadSec(clamped);
+
+    // If staying on the same clip/file, seek video immediately for instant tactile feedback
+    const vid = videoRef.current;
+    if (vid && idx === safeSliceIdx && vid.readyState >= 1) {
+      pendingSeekSecRef.current = null;
+      try { vid.currentTime = sourceSec; } catch { /* ignore */ }
+      if (blurBgRef.current && blurBgRef.current.readyState >= 1) {
+        try { blurBgRef.current.currentTime = sourceSec; } catch { /* ignore */ }
+      }
+    }
+    if (bgmRef.current && bgmRef.current.duration > 0) {
+      try { bgmRef.current.currentTime = clamped % bgmRef.current.duration; } catch { /* ignore */ }
+    }
+  };
+
+  const advanceToNextSliceOrStop = () => {
+    if (safeSliceIdx < timelineSlices.length - 1) {
+      const nextIdx = safeSliceIdx + 1;
+      const nextSlice = timelineSlices[nextIdx]!;
+      pendingSeekSecRef.current = nextSlice.sourceStartSec;
+      setActiveSliceIdx(nextIdx);
+      setSelectedClipIdx(nextSlice.clipIdx);
+      setPlayheadSec(nextSlice.timelineStartSec);
+    } else {
+      videoRef.current?.pause();
+      blurBgRef.current?.pause();
+      bgmRef.current?.pause();
+      setPlayheadSec(totalDurSec);
+      isPlayingRef.current = false;
+      setPlaying(false);
+    }
+  };
+
   const togglePlay = () => {
-    if (!videoRef.current) return;
-    if (videoRef.current.paused) {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (!playing) {
       setAuditioningBgm(false);
-      videoRef.current.volume = effectiveMusicMode === 'builtin' ? 0.8 : 1.0;
-      void videoRef.current.play();
+      // If at the end of the timeline, restart cleanly from 00:00
+      if (totalDurSec > 0 && playheadSec >= totalDurSec - 0.15 && timelineSlices[0]) {
+        const first = timelineSlices[0];
+        pendingSeekSecRef.current = first.sourceStartSec;
+        setActiveSliceIdx(0);
+        setSelectedClipIdx(first.clipIdx);
+        setPlayheadSec(0);
+        if (safeSliceIdx === 0 && vid.readyState >= 1) {
+          pendingSeekSecRef.current = null;
+          try { vid.currentTime = first.sourceStartSec; } catch { /* ignore */ }
+        }
+        if (bgmRef.current) {
+          try { bgmRef.current.currentTime = 0; } catch { /* ignore */ }
+        }
+      } else if (activeSlice && vid.readyState >= 1) {
+        if (vid.currentTime < activeSlice.sourceStartSec - 0.15 || vid.currentTime >= activeSlice.sourceEndSec - 0.1) {
+          try { vid.currentTime = activeSlice.sourceStartSec; } catch { /* ignore */ }
+        }
+      }
+      vid.volume = effectiveMusicMode === 'builtin' ? 0.8 : 1.0;
+      isPlayingRef.current = true;
+      setPlaying(true);
+      void vid.play().catch(() => {});
+      void blurBgRef.current?.play().catch(() => {});
       if (bgmRef.current && effectiveMusicMode === 'builtin' && bgmUrl) {
         bgmRef.current.volume = 0.65;
         void bgmRef.current.play().catch(() => {
           onToast('当前手机内置浏览器不支持同时播两轨，请点「导出成片」后收听完整混音效果');
         });
       }
-      setPlaying(true);
     } else {
-      videoRef.current.pause();
+      vid.pause();
+      blurBgRef.current?.pause();
       bgmRef.current?.pause();
+      isPlayingRef.current = false;
       setPlaying(false);
     }
   };
@@ -556,7 +714,24 @@ export const DirectorStudio: React.FC<Props> = ({
       {/* 中栏：微信视频号取景监视器（唯一设计签名） */}
       <section className="monitor-col">
         <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5 }}>
-          <span style={{ fontWeight: 700 }}>成片监视器</span>
+          <span style={{ fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span>成片监视器</span>
+            {draftDetail && (
+              <span
+                className="tabular-nums"
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  color: 'var(--accent)',
+                  background: 'var(--accent-soft)',
+                  padding: '2px 7px',
+                  borderRadius: 99,
+                }}
+              >
+                v{draftDetail.version.versionNo} · 第 {Math.min(selectedClipIdx + 1, Math.max(1, script?.clips.length ?? 1))}/{script?.clips.length ?? 0} 段
+              </span>
+            )}
+          </span>
           <div className="seg-tabs">
             <button
               className={`seg-tab ${(script?.aspectRatio ?? aspect) === '9:16' ? 'active' : ''}`}
@@ -577,7 +752,7 @@ export const DirectorStudio: React.FC<Props> = ({
           {proxyUrl ? (
             <>
               {activeClip?.cropMode === 'blur_fit' && (
-                <video className="monitor-video blur-bg" src={proxyUrl} muted playsInline />
+                <video ref={blurBgRef} className="monitor-video blur-bg" src={proxyUrl} muted playsInline />
               )}
               <video
                 ref={videoRef}
@@ -586,14 +761,33 @@ export const DirectorStudio: React.FC<Props> = ({
                 src={proxyUrl}
                 muted={activeClip?.muteVideoOnly}
                 playsInline
+                onLoadedMetadata={() => {
+                  const vid = videoRef.current;
+                  if (!vid || !activeSlice) return;
+                  const targetSec = pendingSeekSecRef.current ?? activeSlice.sourceStartSec;
+                  pendingSeekSecRef.current = null;
+                  try { vid.currentTime = targetSec; } catch { /* ignore */ }
+                  if (blurBgRef.current && blurBgRef.current.readyState >= 1) {
+                    try { blurBgRef.current.currentTime = targetSec; } catch { /* ignore */ }
+                  }
+                  if (isPlayingRef.current) {
+                    vid.volume = effectiveMusicMode === 'builtin' ? 0.8 : 1.0;
+                    void vid.play().catch(() => {});
+                    void blurBgRef.current?.play().catch(() => {});
+                  }
+                }}
+                onTimeUpdate={() => {
+                  const vid = videoRef.current;
+                  if (!vid || !activeSlice || vid.seeking || pendingSeekSecRef.current !== null) return;
+                  const rel = Math.max(0, vid.currentTime - activeSlice.sourceStartSec);
+                  setPlayheadSec(Math.min(activeSlice.timelineEndSec, activeSlice.timelineStartSec + rel));
+                  if (isPlayingRef.current && vid.currentTime >= activeSlice.sourceEndSec - 0.08) {
+                    advanceToNextSliceOrStop();
+                  }
+                }}
                 onEnded={() => {
-                  if (script && selectedClipIdx < script.clips.length - 1) {
-                    setSelectedClipIdx((prev) => prev + 1);
-                    setTimeout(() => { void videoRef.current?.play(); }, 80);
-                  } else {
-                    bgmRef.current?.pause();
-                    if (bgmRef.current) bgmRef.current.currentTime = 0;
-                    setPlaying(false);
+                  if (isPlayingRef.current) {
+                    advanceToNextSliceOrStop();
                   }
                 }}
               />
@@ -638,11 +832,19 @@ export const DirectorStudio: React.FC<Props> = ({
             >
               {playing ? <Pause size={14} /> : <Play size={14} />}
             </button>
-            <div style={{ flex: 1, height: 5, borderRadius: 99, background: 'var(--bg-subtle)', overflow: 'hidden' }}>
-              <div style={{ width: script ? `${Math.round(((selectedClipIdx + 1) / Math.max(1, script.clips.length)) * 100)}%` : '0%', height: '100%', background: 'var(--accent-solid)' }} />
-            </div>
-            <span className="tabular-nums" style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-secondary)' }}>
-              {formatSec(totalDurSec)}
+            <input
+              type="range"
+              className="timeline-scrubber"
+              aria-label="拖动预演进度条"
+              min={0}
+              max={Math.max(0.1, Number(totalDurSec.toFixed(2)))}
+              step={0.1}
+              value={Math.min(Math.max(0, playheadSec), Math.max(0.1, totalDurSec))}
+              disabled={!script || totalDurSec <= 0}
+              onChange={(e) => handleScrub(Number(e.target.value))}
+            />
+            <span className="tabular-nums" style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-secondary)', whiteSpace: 'nowrap' }}>
+              {formatSec(playheadSec)} / {formatSec(totalDurSec)}
             </span>
           </div>
 
@@ -740,7 +942,7 @@ export const DirectorStudio: React.FC<Props> = ({
               <div
                 key={clip.clipId}
                 className={`script-block ${idx === selectedClipIdx ? 'active-play' : ''}`}
-                onClick={() => setSelectedClipIdx(idx)}
+                onClick={() => jumpToClip(idx)}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--ink-muted)' }}>
                   <span className="tabular-nums">
@@ -823,7 +1025,7 @@ export const DirectorStudio: React.FC<Props> = ({
               <div
                 key={clip.clipId}
                 className={`shot-card ${idx === selectedClipIdx ? 'active-play' : ''}`}
-                onClick={() => setSelectedClipIdx(idx)}
+                onClick={() => jumpToClip(idx)}
               >
                 <div className="shot-thumb">
                   <span>{clip.deviceHint === 'dji' ? 'DJI' : '手机'} · {clip.brollOverlays[0] ? '盖画面' : clip.kind === 'aroll' ? '口播' : '空镜'}</span>

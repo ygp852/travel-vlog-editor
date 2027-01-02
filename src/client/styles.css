@@ -663,6 +663,19 @@
   min-width: 0;
 }
 
+.timeline-scrubber {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  accent-color: var(--accent-solid);
+  cursor: pointer;
+}
+
+.timeline-scrubber:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .audio-meta {
   display: flex;
   align-items: center;
