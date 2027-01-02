@@ -1,8 +1,11 @@
 import { Hono, type Context } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { promisify } from 'node:util';
 import { z } from 'zod';
 import {
   AspectRatioSchema,
@@ -25,9 +28,14 @@ export interface ServerRuntimeContext {
   getDb: () => StudioDatabase;
   switchDataDir: (newDir: string) => void;
   onLanToggle?: (enabled: boolean) => Promise<void>;
+  projectRoot?: string;
+  onSelfRestart?: () => Promise<void>;
   authGuard: LanAuthGuard;
   exportManager: ExportManager;
 }
+
+const execFileAsync = promisify(execFile);
+const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 
 function isSafePathSegment(seg: string): boolean {
   return seg.length > 0 && !seg.includes('/') && !seg.includes('\\') && !seg.includes('..') && !seg.includes('\0');
@@ -58,6 +66,7 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
     const ff = await checkMediaEngineReady();
     return c.json({
       ok: ff.ready && db.isWalEnabled(),
+      bootId: SERVER_BOOT_ID,
       sqliteWal: db.isWalEnabled(),
       ffmpegReady: ff.ready,
       ffmpegVersion: ff.version,
@@ -234,6 +243,82 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
   app.post('/api/settings/preferences/clear', (c) => {
     const prefs = ctx.getDb().clearPreferences();
     return c.json({ ok: true, preferences: prefs });
+  });
+
+  // ---- One-Click In-Browser Self-Update (protected by /api/* auth guard) ----
+  let updateInProgress = false;
+  app.post('/api/system/self-update', async (c) => {
+    if (updateInProgress) {
+      return c.json({ ok: false, error: '正在更新中，请稍候几秒…' }, 409);
+    }
+    const rootDir = ctx.projectRoot;
+    if (!rootDir || !fs.existsSync(path.join(rootDir, '.git'))) {
+      return c.json({ ok: false, error: '当前目录未绑定 Git 仓库，无法自动更新' }, 400);
+    }
+    updateInProgress = true;
+    try {
+      const runGit = (args: string[]) =>
+        execFileAsync('git', args, { cwd: rootDir, timeout: 30000 });
+      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      const npmEnv = {
+        ...process.env,
+        FFMPEG_BINARIES_URL: process.env.FFMPEG_BINARIES_URL || 'https://cdn.npmmirror.com/binaries/ffmpeg-static',
+        npm_config_better_sqlite3_binary_host_mirror:
+          process.env.npm_config_better_sqlite3_binary_host_mirror || 'https://cdn.npmmirror.com/binaries/better-sqlite3',
+      };
+
+      await runGit(['fetch', 'origin', 'master']);
+      const localSha = (await runGit(['rev-parse', 'HEAD'])).stdout.trim();
+      const remoteSha = (await runGit(['rev-parse', 'origin/master'])).stdout.trim();
+
+      if (localSha === remoteSha) {
+        return c.json({
+          ok: true,
+          updated: false,
+          restarting: false,
+          commit: localSha.slice(0, 7),
+          message: `已经是最新版本（${localSha.slice(0, 7)}），无需更新！`,
+        });
+      }
+
+      const changedFiles = (await runGit(['diff', '--name-only', 'HEAD', 'origin/master'])).stdout;
+      await runGit(['pull', '--ff-only', 'origin', 'master']);
+
+      if (changedFiles.includes('package.json')) {
+        await execFileAsync(
+          npmBin,
+          ['install', '--no-audit', '--no-fund', '--registry=https://registry.npmmirror.com'],
+          { cwd: rootDir, env: npmEnv, timeout: 180000 },
+        );
+      }
+
+      await execFileAsync(npmBin, ['run', 'build'], { cwd: rootDir, env: npmEnv, timeout: 120000 });
+      const newCommit = (await runGit(['rev-parse', '--short', 'HEAD'])).stdout.trim();
+
+      const willRestart = Boolean(ctx.onSelfRestart);
+      if (ctx.onSelfRestart) {
+        c.header('Connection', 'close');
+        const restartFn = ctx.onSelfRestart;
+        setTimeout(() => {
+          void restartFn();
+        }, 250);
+      }
+
+      return c.json({
+        ok: true,
+        updated: true,
+        restarting: willRestart,
+        commit: newCommit,
+        message: willRestart
+          ? `已更新到最新版（${newCommit}），正在自动重启并刷新页面…`
+          : `已更新到最新版（${newCommit}）`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return c.json({ ok: false, error: `更新失败：${msg.slice(0, 180)}` }, 500);
+    } finally {
+      updateInProgress = false;
+    }
   });
 
   // ---- Albums (F02) ----

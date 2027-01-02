@@ -1,5 +1,6 @@
 import { serve, type ServerType } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -155,6 +156,7 @@ export async function startStudioServer(opts?: {
   dataDir?: string;
   port?: number;
   seedSample?: boolean;
+  allowSelfRestart?: boolean;
 }): Promise<RunningServerHandle> {
   const port = opts?.port ?? Number(process.env.PORT ?? '3456');
   const dataDir = opts?.dataDir ?? process.env.DATA_DIR ?? path.join(PROJECT_ROOT, '.preview-data');
@@ -170,6 +172,17 @@ export async function startStudioServer(opts?: {
 
   let httpServer: ServerType | null = null;
   let currentHost = config.getSecrets().lanEnabled ? '0.0.0.0' : '127.0.0.1';
+
+  const closeServerAndDb = async (): Promise<void> => {
+    if (httpServer) {
+      if ('closeAllConnections' in httpServer && typeof httpServer.closeAllConnections === 'function') {
+        httpServer.closeAllConnections();
+      }
+      await new Promise<void>((resolve) => httpServer!.close(() => resolve()));
+      httpServer = null;
+    }
+    db.close();
+  };
 
   const app = createApiApp({
     config,
@@ -193,6 +206,28 @@ export async function startStudioServer(opts?: {
         });
       }
     },
+    projectRoot: PROJECT_ROOT,
+    onSelfRestart: opts?.allowSelfRestart
+      ? async () => {
+          try {
+            console.log('[travel-vlog-editor] self-update ready, restarting server...');
+            const logPath = path.join(config.getDataDir(), 'server.log');
+            await closeServerAndDb();
+            await new Promise((r) => setTimeout(r, 200));
+            const outFd = fs.openSync(logPath, 'a');
+            const child = spawn(process.execPath, [process.argv[1]!], {
+              cwd: PROJECT_ROOT,
+              env: process.env,
+              detached: true,
+              stdio: ['ignore', outFd, outFd],
+            });
+            child.unref();
+            fs.closeSync(outFd);
+          } finally {
+            process.exit(0);
+          }
+        }
+      : undefined,
     authGuard,
     exportManager,
   });
@@ -204,6 +239,7 @@ export async function startStudioServer(opts?: {
     app.get('*', (c) => {
       const idx = path.join(distClient, 'index.html');
       if (fs.existsSync(idx)) {
+        c.header('Cache-Control', 'no-store');
         return c.html(fs.readFileSync(idx, 'utf8'));
       }
       return c.text('前端未构建，请先运行 npm run build', 404);
@@ -219,22 +255,14 @@ export async function startStudioServer(opts?: {
     host: currentHost,
     config,
     getDb: () => db,
-    close: async () => {
-      if (httpServer) {
-        if ('closeAllConnections' in httpServer && typeof httpServer.closeAllConnections === 'function') {
-          httpServer.closeAllConnections();
-        }
-        await new Promise<void>((resolve) => httpServer!.close(() => resolve()));
-      }
-      db.close();
-    },
+    close: closeServerAndDb,
   };
 }
 
 // Run directly if invoked as CLI entry
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  startStudioServer().then((srv) => {
+  startStudioServer({ allowSelfRestart: true }).then((srv) => {
     console.log(`[travel-vlog-editor] ready at http://${srv.host}:${srv.port} (DATA_DIR=${srv.config.getDataDir()})`);
   }).catch((err) => {
     console.error('[travel-vlog-editor] startup failed:', err);

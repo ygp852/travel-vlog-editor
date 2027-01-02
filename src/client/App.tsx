@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ChevronLeft, Download, Film, FolderInput, Lock, Plus, Settings, Undo2 } from 'lucide-react';
+import { ChevronLeft, Download, Film, FolderInput, Lock, Plus, RefreshCw, Settings, Undo2 } from 'lucide-react';
 import type { AlbumSummary } from '../shared/schema';
 import { api, type AlbumDetail, type DraftDetail, type SettingsBundle } from './api';
 import { AlbumGrid } from './components/AlbumGrid';
@@ -25,6 +25,7 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [directorBusy, setDirectorBusy] = useState(false);
+  const [updatingApp, setUpdatingApp] = useState(false);
   const [toast, setToast] = useState('');
 
   const showToast = useCallback((msg: string) => {
@@ -86,6 +87,38 @@ export const App: React.FC = () => {
       showToast('已撤销回到上一版本');
     } catch (err) {
       showToast(err instanceof Error ? err.message : '无法继续撤销');
+    }
+  };
+
+  const handleSelfUpdate = async () => {
+    if (updatingApp) return;
+    setUpdatingApp(true);
+    showToast('正在从 GitHub 拉取并编译最新版，请稍候 5–10 秒…');
+    try {
+      const before = await api.getHealth().catch(() => ({ ok: true, bootId: '' }));
+      const res = await api.selfUpdate();
+      showToast(res.message);
+      if (res.updated && res.restarting) {
+        // Wait for the newly spawned server process to answer /api/health with a fresh bootId
+        const deadline = Date.now() + 30000;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 1000));
+          try {
+            const h = await api.getHealth();
+            if (h.ok && (!before.bootId || h.bootId !== before.bootId)) {
+              window.location.reload();
+              return;
+            }
+          } catch {
+            // Server is momentarily closing & rebinding port; keep waiting
+          }
+        }
+        window.location.reload();
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '检查更新失败');
+    } finally {
+      setUpdatingApp(false);
     }
   };
 
@@ -160,6 +193,9 @@ export const App: React.FC = () => {
         <div className="topbar-actions">
           {view === 'albums' && (
             <>
+              <button className="btn-ghost hide-mobile" disabled={updatingApp} onClick={() => void handleSelfUpdate()} title="从 GitHub 拉取最新代码并自动重启">
+                <RefreshCw size={15} strokeWidth={1.8} className={updatingApp ? 'spin' : ''} /> {updatingApp ? '更新中…' : '一键更新'}
+              </button>
               <button className="btn-ghost" onClick={() => setSettingsOpen(true)}>
                 <Settings size={15} strokeWidth={1.8} /> 连接与目录设置
               </button>
@@ -177,9 +213,14 @@ export const App: React.FC = () => {
           )}
 
           {view === 'import' && (
-            <button className="btn-ghost" onClick={() => setSettingsOpen(true)}>
-              <Settings size={15} strokeWidth={1.8} /> 设置
-            </button>
+            <>
+              <button className="btn-ghost" disabled={updatingApp} onClick={() => void handleSelfUpdate()}>
+                <RefreshCw size={15} strokeWidth={1.8} className={updatingApp ? 'spin' : ''} /> {updatingApp ? '更新中…' : '更新'}
+              </button>
+              <button className="btn-ghost" onClick={() => setSettingsOpen(true)}>
+                <Settings size={15} strokeWidth={1.8} /> 设置
+              </button>
+            </>
           )}
 
           {view === 'studio' && (
@@ -251,6 +292,8 @@ export const App: React.FC = () => {
         <SettingsDrawer
           open={settingsOpen}
           bundle={bundle}
+          updatingApp={updatingApp}
+          onSelfUpdate={handleSelfUpdate}
           onClose={() => setSettingsOpen(false)}
           onUpdated={loadCore}
           onToast={showToast}

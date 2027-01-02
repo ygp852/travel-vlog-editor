@@ -1,17 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, ExternalLink, FolderOpen, KeyRound, ShieldCheck, Smartphone, Trash2, X } from 'lucide-react';
+import { CheckCircle2, ExternalLink, FolderOpen, KeyRound, RefreshCw, ShieldCheck, Smartphone, Trash2, X } from 'lucide-react';
 import type { SafeSettingsView } from '../../shared/schema';
 import { api, type SettingsBundle } from '../api';
 
 interface Props {
   open: boolean;
   bundle: SettingsBundle;
+  updatingApp?: boolean;
+  onSelfUpdate?: () => Promise<void>;
   onClose: () => void;
   onUpdated: () => Promise<void>;
   onToast: (msg: string) => void;
 }
 
-export const SettingsDrawer: React.FC<Props> = ({ open, bundle, onClose, onUpdated, onToast }) => {
+export const SettingsDrawer: React.FC<Props> = ({ open, bundle, updatingApp = false, onSelfUpdate, onClose, onUpdated, onToast }) => {
   const s: SafeSettingsView = bundle.settings;
   const [dataDir, setDataDir] = useState(s.dataDir);
   const [directorKey, setDirectorKey] = useState('');
@@ -282,6 +284,23 @@ export const SettingsDrawer: React.FC<Props> = ({ open, bundle, onClose, onUpdat
             </>
           )}
         </div>
+
+        {onSelfUpdate && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '10px 12px', borderRadius: 10, background: 'var(--bg-canvas)', border: '1px solid var(--border-struct)' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span style={{ fontSize: 13, fontWeight: 700 }}>软件在线一键更新</span>
+              <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>点一下自动拉取 GitHub 新版并重启，无需手敲命令</span>
+            </div>
+            <button
+              type="button"
+              className="btn-ghost"
+              disabled={updatingApp}
+              onClick={() => void onSelfUpdate()}
+            >
+              <RefreshCw size={14} className={updatingApp ? 'spin' : ''} /> {updatingApp ? '更新中…' : '立即更新'}
+            </button>
+          </div>
+        )}
 
         <details style={{ borderTop: '1px solid var(--border-struct)', paddingTop: 12 }}>
           <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 700 }}>高级选项</summary>

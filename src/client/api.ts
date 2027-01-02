@@ -86,8 +86,14 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getHealth: () => req<{ ok: boolean; bootId?: string }>('/api/health'),
   getAuthStatus: () => req<AuthStatus>('/api/auth/status'),
   loginLan: (passcode: string) => req<{ ok: boolean }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ passcode }) }),
+  selfUpdate: () =>
+    req<{ ok: boolean; updated: boolean; restarting: boolean; commit?: string; message: string }>('/api/system/self-update', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
 
   getSettings: () => req<SettingsBundle>('/api/settings'),
   updateSettings: (patch: Record<string, unknown>) =>
