@@ -463,7 +463,10 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
     if (!parsed.success) {
       return c.json({ ok: false, error: '请说出或输入你今天想剪的话题' }, 400);
     }
-    const content = await generateInitialScript(db, albumId, ctx.config.getSecrets(), parsed.data);
+    const content = await generateInitialScript(db, albumId, ctx.config.getSecrets(), {
+      ...parsed.data,
+      dataDir: ctx.config.getDataDir(),
+    });
     const title = parsed.data.title?.trim() || (parsed.data.tier === 'short' ? '35 秒短视频版' : '5 分钟 Vlog 版');
     const created = db.createDraftWithInitialVersion(albumId, title, parsed.data.tier, parsed.data.instruction, content);
     db.addCostLog({
@@ -513,7 +516,14 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
     const instruction = String(body.instruction ?? '').trim();
     if (!instruction) return c.json({ ok: false, error: '请输入修改指令' }, 400);
 
-    const { candidate, diff } = await reviseScriptWithInstruction(db, draft.albumId, latest.content, instruction, ctx.config.getSecrets());
+    const { candidate, diff } = await reviseScriptWithInstruction(
+      db,
+      draft.albumId,
+      latest.content,
+      instruction,
+      ctx.config.getSecrets(),
+      ctx.config.getDataDir(),
+    );
 
     // RULE-06: If any manuallyEdited clip would be altered or removed, pause and ask confirmation!
     if (diff.conflictedClipIds.length > 0 && !body.forceApply) {

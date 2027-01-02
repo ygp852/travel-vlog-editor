@@ -12,7 +12,7 @@ import {
 import type { StoredSecrets } from '../config.js';
 import type { StudioDatabase } from '../db.js';
 import { callDirectorLlmJson } from './ai.js';
-import { BUILTIN_TRACKS } from './music.js';
+import { BUILTIN_TRACKS, listAllMusicTracks } from './music.js';
 
 export function computeClipEffectiveDurationMs(clip: ScriptClip): number {
   if (clip.keepRanges.length > 0) {
@@ -210,6 +210,44 @@ function buildFallbackScriptFromAssets(
   };
 }
 
+function resolveValidTrackId(
+  requestedId: string | undefined,
+  currentId: string | undefined,
+  instruction: string,
+  tracks: Array<{ id: string; title: string; mood: string; bpm: number }>,
+): string {
+  const validIds = new Set(tracks.map((t) => t.id));
+  const wantsChange = /换.*(配乐|音乐|曲|歌)|改.*(配乐|音乐|曲|歌)|别用这首|换一首/.test(instruction);
+  if (requestedId && validIds.has(requestedId) && (!wantsChange || requestedId !== currentId)) {
+    return requestedId;
+  }
+  // Match by explicit title or mood/style keywords in instruction
+  const byTitle = tracks.find((t) => instruction.includes(t.title) || instruction.includes(t.id));
+  if (byTitle) return byTitle.id;
+
+  const pickByMood = (mood: string) =>
+    tracks.find((t) => t.mood === mood && t.id !== currentId)?.id ??
+    tracks.find((t) => t.mood === mood)?.id;
+
+  if (/燃|鼓点|野性|肯尼亚|动感|节奏强|快一点|激昂|大片/.test(instruction)) {
+    return pickByMood('燃动') ?? tracks[3]?.id ?? tracks[0]!.id;
+  }
+  if (/轻松|欢快|俏皮|逛街|骑行|轻快/.test(instruction)) {
+    return pickByMood('轻松') ?? tracks[1]?.id ?? tracks[0]!.id;
+  }
+  if (/治愈|安静|抒情|舒缓|慢|温柔|海|雪|自然/.test(instruction)) {
+    return pickByMood('治愈') ?? tracks[2]?.id ?? tracks[0]!.id;
+  }
+  if (/温暖|咖啡|故事|vlog|日常/i.test(instruction)) {
+    return pickByMood('温暖') ?? tracks[4]?.id ?? tracks[0]!.id;
+  }
+  if (wantsChange && currentId && tracks.length > 1) {
+    const idx = tracks.findIndex((t) => t.id === currentId);
+    return tracks[(idx + 1) % tracks.length]!.id;
+  }
+  return (requestedId && validIds.has(requestedId)) ? requestedId : (currentId && validIds.has(currentId) ? currentId : tracks[0]!.id);
+}
+
 export async function generateInitialScript(
   db: StudioDatabase,
   albumId: string,
@@ -220,6 +258,7 @@ export async function generateInitialScript(
     aspectRatio: AspectRatio;
     musicMode: MusicMode;
     cleanPace: CleanPace;
+    dataDir?: string;
   },
 ): Promise<ScriptContent> {
   const assets = db.listMediaAssets(albumId);
@@ -228,6 +267,7 @@ export async function generateInitialScript(
     throw new Error('该专辑暂无已完成建库的有效素材，请先完成智能建库');
   }
 
+  const availableTracks = opts.dataDir ? listAllMusicTracks(opts.dataDir) : BUILTIN_TRACKS;
   const prefs = db.getPreferences();
   const catalog = usable.map((a) => ({
     assetId: a.id,
@@ -239,13 +279,13 @@ export async function generateInitialScript(
     sceneType: a.sceneType,
   }));
 
-  const systemPrompt = `你是旅拍视频 AI 导演。基于素材场记库输出严格合法的 JSON 分镜剧本，必须只引用库里存在的 assetId。
+  const systemPrompt = `你是旅拍视频 AI 导演。基于素材场记库输出严格合法的 JSON 分镜剧本，必须只引用库里存在的 assetId，且 musicTrackId 必须严格从可用配乐曲库的 id 中选择。
 JSON 结构：{
   "directorNote": "2-3句大白话剪辑思路",
   "targetDurationSec": 数值,
   "aspectRatio": "${opts.aspectRatio}",
   "musicMode": "${opts.musicMode}",
-  "musicTrackId": "${BUILTIN_TRACKS.map((t) => t.id).join('|')} 之一",
+  "musicTrackId": "${availableTracks.map((t) => t.id).join('|')} 之一",
   "musicReason": "配乐理由",
   "cleanPace": "${opts.cleanPace}",
   "subtitleEnabled": true,
@@ -268,6 +308,7 @@ JSON 结构：{
 
   const userPrompt = `创作需求：${opts.instruction}
 篇幅档位：${opts.tier === 'short' ? '30-40秒短视频' : '5-8分钟深度Vlog'}
+可用配乐曲库（必须从这里选 id）：${JSON.stringify(availableTracks.map((t) => ({ id: t.id, title: t.title, mood: t.mood, bpm: t.bpm })))}
 个人历史偏好：${JSON.stringify(prefs)}
 可用素材场记库：${JSON.stringify(catalog)}`;
 
@@ -300,7 +341,8 @@ JSON 结构：{
     if (cleanClips.length === 0) {
       return buildFallbackScriptFromAssets(usable, opts);
     }
-    return { ...validated, clips: cleanClips };
+    const resolvedTrackId = resolveValidTrackId(validated.musicTrackId, undefined, opts.instruction, availableTracks);
+    return { ...validated, musicTrackId: resolvedTrackId, clips: cleanClips };
   } catch {
     return buildFallbackScriptFromAssets(usable, opts);
   }
@@ -312,14 +354,21 @@ export async function reviseScriptWithInstruction(
   current: ScriptContent,
   instruction: string,
   secrets: StoredSecrets,
+  dataDir?: string,
 ): Promise<{ candidate: ScriptContent; diff: DiffSummary }> {
   const assets = db.listMediaAssets(albumId);
   const usable = assets.filter((a) => a.indexStatus === 'done' && (a.qualityFlag === 'ok' || a.rescuedByUser));
   const validAssetIds = new Set(usable.map((u) => u.id));
   const assetMap = new Map(usable.map((u) => [u.id, u]));
+  const availableTracks = dataDir ? listAllMusicTracks(dataDir) : BUILTIN_TRACKS;
 
-  const systemPrompt = `你是旅拍视频 AI 导演。根据用户语音改稿指令，对现有剧本 JSON 进行精准增量修改，保持未改段落原有的 clipId、originClipId、initialDurationMs 与 manuallyEdited 字段不变。只返回修改后的完整合法 JSON。`;
+  const systemPrompt = `你是旅拍视频 AI 导演。根据用户语音改稿指令，对现有剧本 JSON 进行精准增量修改，保持未改段落原有的 clipId、originClipId、initialDurationMs 与 manuallyEdited 字段不变。
+规则：
+1. 如果用户要求更换配乐/调整音乐风格，必须把 musicMode 设为 "builtin" 且将 musicTrackId 改为「可用配乐曲库」中与当前不同且最贴合需求的真实 id，并更新 musicReason 与 directorNote（说明换成了哪首曲子）。
+2. 如果用户要求关闭配乐/净音，将 musicMode 设为 "clean"。
+3. 只返回修改后的完整合法 JSON。`;
   const userPrompt = `修改指令：${instruction}
+可用配乐曲库（musicTrackId 必须严格从此列表选择）：${JSON.stringify(availableTracks.map((t) => ({ id: t.id, title: t.title, mood: t.mood, bpm: t.bpm })))}
 当前剧本：${JSON.stringify(current)}
 专辑可用素材：${JSON.stringify(usable.map((u) => ({ assetId: u.id, filename: u.filename, durationMs: u.durationMs, visualSummary: u.visualSummary, transcript: u.transcriptText })))}`;
 
@@ -343,7 +392,14 @@ export async function reviseScriptWithInstruction(
         };
       });
     if (cleanClips.length > 0) {
-      candidate = { ...validated, clips: cleanClips };
+      const resolvedTrackId = resolveValidTrackId(validated.musicTrackId, current.musicTrackId, instruction, availableTracks);
+      const wantsMusicChange = /换.*(配乐|音乐|曲|歌)|改.*(配乐|音乐|曲|歌)|别用这首|换一首/.test(instruction) && !/关掉|关闭|不要|去掉|净音/.test(instruction);
+      candidate = {
+        ...validated,
+        musicMode: wantsMusicChange ? 'builtin' : validated.musicMode,
+        musicTrackId: resolvedTrackId,
+        clips: cleanClips,
+      };
     }
   } catch {
     candidate = null;
@@ -354,12 +410,17 @@ export async function reviseScriptWithInstruction(
     const cloned: ScriptContent = JSON.parse(JSON.stringify(current)) as ScriptContent;
     if (instruction.includes('关掉字幕') || instruction.includes('关闭字幕')) cloned.subtitleEnabled = false;
     if (instruction.includes('打开字幕') || instruction.includes('开启字幕')) cloned.subtitleEnabled = true;
-    if (instruction.includes('净音') || instruction.includes('关掉音乐') || instruction.includes('关掉背景音乐')) cloned.musicMode = 'clean';
+    if (instruction.includes('净音') || instruction.includes('关掉音乐') || instruction.includes('关掉背景音乐')) {
+      cloned.musicMode = 'clean';
+    } else if (/配乐|音乐|曲|歌/.test(instruction)) {
+      cloned.musicMode = 'builtin';
+      cloned.musicTrackId = resolveValidTrackId(undefined, current.musicTrackId, instruction, availableTracks);
+    }
     if (instruction.includes('横屏')) cloned.aspectRatio = '16:9';
     if (instruction.includes('竖屏')) cloned.aspectRatio = '9:16';
     if ((instruction.includes('砍掉开头') || instruction.includes('删掉开头') || instruction.includes('去掉第 1')) && cloned.clips.length > 1) {
       cloned.clips = cloned.clips.slice(1);
-    } else if (cloned.clips[0]) {
+    } else if (cloned.clips[0] && !/配乐|音乐|曲|歌|字幕|横屏|竖屏/.test(instruction)) {
       const first = cloned.clips[0];
       first.sourceOutMs = Math.max(first.sourceInMs + 1000, Math.round(first.sourceOutMs * 0.85));
     }
