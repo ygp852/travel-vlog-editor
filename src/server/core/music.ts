@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -275,4 +276,291 @@ export async function ensureTrackFile(dataDir: string, trackId: string): Promise
     }
   }
   return filePath;
+}
+
+// ---- Online Royalty-Free Music Search & Safe Download (Openverse/Jamendo + Incompetech CC-BY) ----
+
+export interface FreeMusicSearchItem {
+  id: string;
+  title: string;
+  artist: string;
+  durationSec: number;
+  source: 'incompetech' | 'openverse';
+  licenseLabel: string;
+  audioUrl: string;
+  tags: string;
+}
+
+const ALLOWED_MUSIC_HOSTS = new Set([
+  'incompetech.com',
+  'www.incompetech.com',
+  'prod-1.storage.jamendo.com',
+  'mp3d.jamendo.com',
+  'mp3l.jamendo.com',
+  'cdn.freesound.org',
+]);
+
+export function isAllowedMusicUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (ALLOWED_MUSIC_HOSTS.has(host)) return true;
+    if (host.endsWith('.storage.jamendo.com')) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+const CN_TO_EN_MUSIC_TERMS: Array<[RegExp, string]> = [
+  [/非洲|肯尼亚|草原|野生|部落|原始/, 'african drums'],
+  [/鼓点|打击乐|节奏强|动感/, 'drums percussion'],
+  [/史诗|大片|壮阔|震撼|电影|交响/, 'epic cinematic'],
+  [/吉他|民谣|木吉他|清新/, 'acoustic guitar'],
+  [/钢琴|治愈|温柔|抒情|安静/, 'piano calm'],
+  [/爵士|咖啡|慵懒|复古|蓝调/, 'jazz lounge'],
+  [/轻松|欢快|旅拍|开心|阳光|俏皮/, 'happy acoustic'],
+  [/海边|日落|微风|自然|森林|雪山/, 'ambient nature'],
+  [/电子|赛博|酷|节奏|夜市|街拍/, 'electronic groove'],
+  [/中国风|古风|东方|笛子|古筝/, 'oriental flute'],
+  [/摇滚|燃|热血|公路|自驾/, 'rock driving'],
+  [/悬疑|紧张|侦探/, 'suspense'],
+];
+
+export function translateMusicQueryToEnglish(query: string): string {
+  const q = query.trim();
+  if (!q) return 'acoustic travel';
+  // If mostly ASCII/English already, keep up to 3 words
+  if (/^[\x20-\x7E]+$/.test(q)) return q.split(/\s+/).slice(0, 3).join(' ');
+  for (const [re, en] of CN_TO_EN_MUSIC_TERMS) {
+    if (re.test(q)) return en;
+  }
+  return 'cinematic travel';
+}
+
+async function fetchExternalBytes(url: string, timeoutMs: number, maxBytes = 25 * 1024 * 1024): Promise<Buffer> {
+  const hasProxy = Boolean(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy);
+  if (!hasProxy) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'travel-vlog-editor/1.0' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.url && !isAllowedMusicUrl(res.url) && !res.url.startsWith('https://api.openverse.org/')) {
+        throw new Error('跳转后的地址不在允许的无版权曲库域名内');
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > maxBytes) throw new Error('文件体积超过 25MB 上限');
+      return buf;
+    } catch {
+      // Fall through to curl fallback (handles macOS/system proxies & TLS cleanly)
+    }
+  }
+  const { stdout } = await execFileAsync(
+    'curl',
+    [
+      '-fsSL',
+      '--proto', '=https',
+      '--max-time', String(Math.max(5, Math.ceil(timeoutMs / 1000))),
+      '--max-filesize', String(maxBytes),
+      '-A', 'travel-vlog-editor/1.0',
+      url,
+    ],
+    { encoding: 'buffer', maxBuffer: maxBytes + 1024 * 1024, timeout: timeoutMs + 3000 },
+  );
+  return Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
+}
+
+interface IncompetechPiece {
+  title?: string;
+  filename?: string;
+  length?: string;
+  instruments?: string;
+  description?: string;
+  feel?: string;
+}
+
+let cachedIncompetech: { fetchedAt: number; items: IncompetechPiece[] } | null = null;
+
+function parseHmsToSec(hms: string | undefined): number {
+  if (!hms) return 0;
+  const parts = hms.split(':').map((n) => Number(n));
+  if (parts.length === 3) return (parts[0] || 0) * 3600 + (parts[1] || 0) * 60 + (parts[2] || 0);
+  if (parts.length === 2) return (parts[0] || 0) * 60 + (parts[1] || 0);
+  return 0;
+}
+
+async function searchIncompetech(enQuery: string, limit: number): Promise<FreeMusicSearchItem[]> {
+  try {
+    const now = Date.now();
+    if (!cachedIncompetech || now - cachedIncompetech.fetchedAt > 24 * 60 * 60 * 1000) {
+      const rawBuf = await fetchExternalBytes('https://incompetech.com/music/royalty-free/pieces.json', 12000, 10 * 1024 * 1024);
+      const arr = JSON.parse(rawBuf.toString('utf8')) as IncompetechPiece[];
+      cachedIncompetech = { fetchedAt: now, items: Array.isArray(arr) ? arr : [] };
+    }
+
+    const tokens = enQuery.toLowerCase().split(/\s+/).filter((t) => t.length >= 2);
+    const scored: Array<{ score: number; piece: IncompetechPiece }> = [];
+    for (const p of cachedIncompetech.items) {
+      if (!p.filename || !p.filename.toLowerCase().endsWith('.mp3')) continue;
+      const hay = `${p.title ?? ''} ${p.feel ?? ''} ${p.instruments ?? ''} ${p.description ?? ''}`.toLowerCase();
+      let score = 0;
+      for (const tk of tokens) {
+        if (hay.includes(tk)) score += 2;
+      }
+      if (score > 0) scored.push({ score, piece: p });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, limit).map(({ piece }) => ({
+      id: `incomp-${crypto.createHash('md5').update(piece.filename!).digest('hex').slice(0, 10)}`,
+      title: String(piece.title || piece.filename!.replace(/\.mp3$/i, '')),
+      artist: 'Kevin MacLeod',
+      durationSec: parseHmsToSec(piece.length),
+      source: 'incompetech' as const,
+      licenseLabel: 'CC-BY 4.0 免费商用',
+      audioUrl: `https://incompetech.com/music/royalty-free/mp3-royaltyfree/${encodeURIComponent(piece.filename!)}`,
+      tags: String(piece.feel || piece.instruments || '免版权配乐').slice(0, 48),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function searchOpenverse(enQuery: string, limit: number): Promise<FreeMusicSearchItem[]> {
+  try {
+    const url = `https://api.openverse.org/v1/audio/?q=${encodeURIComponent(enQuery)}&category=music&page_size=${limit}`;
+    const rawBuf = await fetchExternalBytes(url, 12000, 2 * 1024 * 1024);
+    const data = JSON.parse(rawBuf.toString('utf8')) as {
+      results?: Array<{
+        id?: string;
+        title?: string;
+        creator?: string;
+        duration?: number;
+        license?: string;
+        url?: string;
+        genres?: string[];
+      }>;
+    };
+    const out: FreeMusicSearchItem[] = [];
+    for (const r of data.results ?? []) {
+      if (!r.url || !isAllowedMusicUrl(r.url)) continue;
+      out.push({
+        id: `ov-${String(r.id || crypto.randomBytes(4).toString('hex')).slice(0, 12)}`,
+        title: String(r.title || 'Untitled Track'),
+        artist: String(r.creator || 'Jamendo Artist'),
+        durationSec: Math.round(Number(r.duration ?? 0) / 1000),
+        source: 'openverse',
+        licenseLabel: `CC ${String(r.license || 'by').toUpperCase()}`,
+        audioUrl: r.url,
+        tags: (r.genres ?? []).slice(0, 3).join(' · ') || 'Jamendo 免费音乐',
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function searchFreeMusicCatalog(rawQuery: string): Promise<{
+  query: string;
+  translatedQuery: string;
+  items: FreeMusicSearchItem[];
+}> {
+  const translatedQuery = translateMusicQueryToEnglish(rawQuery);
+  const [ov, inc] = await Promise.all([
+    searchOpenverse(translatedQuery, 8),
+    searchIncompetech(translatedQuery, 8),
+  ]);
+  // Interleave both sources so user gets variety from Jamendo + Incompetech
+  const items: FreeMusicSearchItem[] = [];
+  const maxLen = Math.max(ov.length, inc.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (ov[i]) items.push(ov[i]!);
+    if (inc[i]) items.push(inc[i]!);
+  }
+  return { query: rawQuery, translatedQuery, items: items.slice(0, 12) };
+}
+
+function sanitizeTrackSlug(title: string): string {
+  const cleaned = title
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^\u4e00-\u9fa5a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 36);
+  return cleaned || `track_${Date.now()}`;
+}
+
+export async function downloadAllowedFreeTrack(
+  dataDir: string,
+  opts: { audioUrl: string; title: string },
+): Promise<MusicTrack> {
+  if (!isAllowedMusicUrl(opts.audioUrl)) {
+    throw new Error('不支持的音乐下载来源，仅允许内置无版权曲库地址');
+  }
+  const musicDir = path.join(dataDir, 'music');
+  fs.mkdirSync(musicDir, { recursive: true });
+
+  const slug = sanitizeTrackSlug(opts.title);
+  const filename = `${slug}.mp3`;
+  const targetPath = path.join(musicDir, filename);
+
+  const buf = await fetchExternalBytes(opts.audioUrl, 30000, 25 * 1024 * 1024);
+  if (buf.length < 2000) {
+    throw new Error('下载到的音频文件为空，请换一首重试');
+  }
+  fs.writeFileSync(targetPath, buf);
+
+  return {
+    id: `custom-${slug}`,
+    title: `${slug}（自添加）`,
+    mood: '温暖',
+    bpm: 100,
+    filename,
+  };
+}
+
+export async function saveUploadedAudioTrack(
+  dataDir: string,
+  originalFilename: string,
+  fileBuf: Buffer,
+): Promise<MusicTrack> {
+  if (fileBuf.length < 1000) {
+    throw new Error('上传的音频文件无效或为空');
+  }
+  if (fileBuf.length > 25 * 1024 * 1024) {
+    throw new Error('上传的音频文件不能超过 25MB');
+  }
+  const musicDir = path.join(dataDir, 'music');
+  fs.mkdirSync(musicDir, { recursive: true });
+
+  const ext = path.extname(originalFilename).toLowerCase() || '.mp3';
+  const slug = sanitizeTrackSlug(originalFilename);
+  const targetFilename = `${slug}.mp3`;
+  const targetPath = path.join(musicDir, targetFilename);
+
+  if (ext === '.mp3') {
+    fs.writeFileSync(targetPath, fileBuf);
+  } else {
+    const tmpIn = path.join(musicDir, `${slug}.upload${ext}`);
+    fs.writeFileSync(tmpIn, fileBuf);
+    try {
+      await execFileAsync(
+        getFfmpegBin(),
+        ['-y', '-i', tmpIn, '-vn', '-c:a', 'libmp3lame', '-b:a', '160k', targetPath],
+        { timeout: 60000 },
+      );
+    } finally {
+      try { if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn); } catch { /* ignore */ }
+    }
+  }
+
+  return {
+    id: `custom-${slug}`,
+    title: `${slug}（自添加）`,
+    mood: '温暖',
+    bpm: 100,
+    filename: targetFilename,
+  };
 }

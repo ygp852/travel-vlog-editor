@@ -62,6 +62,17 @@ export interface DraftDetail {
   versions: Array<{ versionNo: number; instruction: string; createdAt: string }>;
 }
 
+export interface FreeMusicSearchItem {
+  id: string;
+  title: string;
+  artist: string;
+  durationSec: number;
+  source: 'incompetech' | 'openverse';
+  licenseLabel: string;
+  audioUrl: string;
+  tags: string;
+}
+
 export class ApiRequestError extends Error {
   status: number;
   payload: Record<string, unknown>;
@@ -175,4 +186,28 @@ export const api = {
     req<{ ok: boolean; jobId: string }>(`/api/drafts/${draftId}/export`, { method: 'POST', body: JSON.stringify({}) }),
   exportJianying: (draftId: string) =>
     req<{ ok: boolean; draftFolder: string; draftJsonPath: string }>(`/api/drafts/${draftId}/export-jianying`, { method: 'POST' }),
+
+  searchFreeMusic: (q: string) =>
+    req<{ ok: boolean; query: string; translatedQuery: string; items: FreeMusicSearchItem[] }>(
+      `/api/music/search?q=${encodeURIComponent(q)}`,
+    ),
+  downloadFreeMusic: (payload: { audioUrl: string; title: string }) =>
+    req<{ ok: boolean; track: MusicTrack; musicTracks: MusicTrack[] }>('/api/music/download', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  uploadMusicFile: async (file: File): Promise<{ ok: boolean; track: MusicTrack; musicTracks: MusicTrack[] }> => {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch('/api/music/upload', {
+      method: 'POST',
+      credentials: 'include',
+      body: form,
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      throw new ApiRequestError(res.status, String(data.error ?? data.message ?? `上传失败 (${res.status})`), data);
+    }
+    return data as { ok: boolean; track: MusicTrack; musicTracks: MusicTrack[] };
+  },
 };

@@ -282,6 +282,7 @@ export const App: React.FC = () => {
           draftDetail={draftDetail}
           musicTracks={bundle.musicTracks}
           onDraftChanged={(did) => loadAlbum(albumDetail.album.id, did)}
+          onMusicTracksChanged={loadCore}
           onBusyChange={setDirectorBusy}
           onOpenExport={() => setExportOpen(true)}
           onToast={showToast}

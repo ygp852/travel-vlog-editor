@@ -21,7 +21,13 @@ import { generateInitialScript, reviseScriptWithInstruction, syncBrollOverlaysWi
 import { exportJianyingDraft, ExportManager } from '../core/exporter.js';
 import { rebindSourceRootPath, scanAndImportSourceRoot, startAlbumIndexingJob } from '../core/indexer.js';
 import { checkMediaEngineReady } from '../core/media.js';
-import { ensureTrackFile, listAllMusicTracks } from '../core/music.js';
+import {
+  downloadAllowedFreeTrack,
+  ensureTrackFile,
+  listAllMusicTracks,
+  saveUploadedAudioTrack,
+  searchFreeMusicCatalog,
+} from '../core/music.js';
 
 export interface ServerRuntimeContext {
   config: AppConfigManager;
@@ -673,6 +679,43 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
     }
     const file = await ensureTrackFile(ctx.config.getDataDir(), trackId);
     return serveMediaFile(c, 'music', file, 'audio/mpeg');
+  });
+
+  // ---- Online Royalty-Free Music Search, Safe Download & Local Upload ----
+  app.get('/api/music/search', async (c) => {
+    const q = String(c.req.query('q') ?? '').trim();
+    const res = await searchFreeMusicCatalog(q || 'travel upbeat');
+    return c.json({ ok: true, ...res });
+  });
+
+  app.post('/api/music/download', async (c) => {
+    const body = (await c.req.json()) as { audioUrl?: string; title?: string };
+    const audioUrl = String(body.audioUrl ?? '').trim();
+    const title = String(body.title ?? '').trim() || '免费配乐';
+    if (!audioUrl) {
+      return c.json({ ok: false, error: '缺少音频下载地址' }, 400);
+    }
+    try {
+      const track = await downloadAllowedFreeTrack(ctx.config.getDataDir(), { audioUrl, title });
+      return c.json({ ok: true, track, musicTracks: listAllMusicTracks(ctx.config.getDataDir()) });
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : '下载失败' }, 400);
+    }
+  });
+
+  app.post('/api/music/upload', async (c) => {
+    try {
+      const form = await c.req.formData();
+      const file = form.get('file');
+      if (!file || typeof file === 'string') {
+        return c.json({ ok: false, error: '请选择要上传的音频文件（MP3 / M4A / WAV）' }, 400);
+      }
+      const buf = Buffer.from(await file.arrayBuffer());
+      const track = await saveUploadedAudioTrack(ctx.config.getDataDir(), file.name || 'my-music.mp3', buf);
+      return c.json({ ok: true, track, musicTracks: listAllMusicTracks(ctx.config.getDataDir()) });
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : '上传音频失败' }, 400);
+    }
   });
 
   app.get('/media/export/:albumId/:filename', (c) => {

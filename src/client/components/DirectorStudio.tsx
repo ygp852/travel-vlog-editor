@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Loader2, Mic, Music, Pause, Play, RefreshCw, Send, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { Keyboard, Loader2, Mic, Music, Pause, Play, RefreshCw, Search, Send, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import type {
   AspectRatio,
   CleanPace,
@@ -11,12 +11,14 @@ import type {
   ScriptContent,
 } from '../../shared/schema';
 import { api, type AlbumDetail, type DraftDetail } from '../api';
+import { MusicLibraryModal } from './MusicLibraryModal';
 
 interface Props {
   albumDetail: AlbumDetail;
   draftDetail: DraftDetail | null;
   musicTracks: MusicTrack[];
   onDraftChanged: (draftId: string) => Promise<void>;
+  onMusicTracksChanged?: () => Promise<void>;
   onBusyChange?: (busy: boolean) => void;
   onOpenExport?: () => void;
   onToast: (msg: string) => void;
@@ -94,6 +96,7 @@ export const DirectorStudio: React.FC<Props> = ({
   draftDetail,
   musicTracks,
   onDraftChanged,
+  onMusicTracksChanged,
   onBusyChange,
   onOpenExport,
   onToast,
@@ -111,6 +114,7 @@ export const DirectorStudio: React.FC<Props> = ({
   const [busy, setBusy] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [auditioningBgm, setAuditioningBgm] = useState(false);
+  const [musicLibOpen, setMusicLibOpen] = useState(false);
   const [editingClipId, setEditingClipId] = useState<string | null>(null);
   const [chatItems, setChatItems] = useState<ChatItem[]>([]);
   const [pendingConflict, setPendingConflict] = useState<{
@@ -883,7 +887,15 @@ export const DirectorStudio: React.FC<Props> = ({
                 </select>
               )}
             </div>
-            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            <div style={{ display: 'flex', gap: 6, flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="audio-mode-btn"
+                onClick={() => setMusicLibOpen(true)}
+                style={{ color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              >
+                <Search size={12} /> 搜免费曲库
+              </button>
               {effectiveMusicMode === 'builtin' && bgmUrl && (
                 <button
                   type="button"
@@ -1060,6 +1072,19 @@ export const DirectorStudio: React.FC<Props> = ({
           )}
         </div>
       </section>
+
+      <MusicLibraryModal
+        open={musicLibOpen}
+        onClose={() => setMusicLibOpen(false)}
+        onTrackApplied={async (track) => {
+          if (onMusicTracksChanged) await onMusicTracksChanged();
+          setMusicMode('builtin');
+          if (script) {
+            await handleToggleGlobal({ musicMode: 'builtin', musicTrackId: track.id });
+          }
+        }}
+        onToast={onToast}
+      />
     </main>
   );
 };
