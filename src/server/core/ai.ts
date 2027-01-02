@@ -312,6 +312,101 @@ const VisualTagSchema = z.object({
 
 export type VisualTagResult = z.infer<typeof VisualTagSchema>;
 
+export interface MultiFrameInput {
+  startMs: number;
+  endMs: number;
+  sampleMs: number;
+  jpgPath: string;
+  keyframeRelPath: string;
+}
+
+export interface MultiFrameSegmentTag extends VisualTagResult {
+  startMs: number;
+  endMs: number;
+  keyframeRelPath: string;
+}
+
+/**
+ * Dense multi-frame video understanding in ONE batched VL request (3-8 frames per clip).
+ * Gives the AI Director exact per-timestamp action highlights, framing stability & subject info
+ * instead of guessing from a single mid-point thumbnail.
+ */
+export async function analyzeMultiKeyframesBase64(
+  frames: MultiFrameInput[],
+  filename: string,
+  secrets: StoredSecrets,
+): Promise<MultiFrameSegmentTag[]> {
+  if (frames.length === 0) return [];
+  if (frames.length === 1) {
+    const f = frames[0]!;
+    const one = await analyzeKeyframeBase64(f.jpgPath, filename, secrets);
+    return [{ ...one, startMs: f.startMs, endMs: f.endMs, keyframeRelPath: f.keyframeRelPath }];
+  }
+  if (!secrets.multimodalApiKey) {
+    throw new AiApiError('视觉打标服务', 401, '未配置多模态 API Key');
+  }
+
+  const client = createOpenAIClient(secrets.multimodalApiKey, secrets.multimodalBaseUrl);
+  const contentParts: Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }> = [
+    {
+      type: 'text',
+      text: `你正在为 B 站高品质旅拍/纪录片做密集场记分析。以下 ${frames.length} 张图按时间顺序来自同一条视频（文件名：${filename}），时间段依次为：\n` +
+        frames.map((f, idx) => `图${idx + 1}: ${(f.startMs / 1000).toFixed(1)}s-${(f.endMs / 1000).toFixed(1)}s`).join('；') +
+        `\n请逐图分析画面景别、主体动作、稳度与精彩程度，严格返回 JSON 数组（长度必须为 ${frames.length}）：` +
+        `[{"description":"30字内具体中文场记，写清景别/动作/亮点/是否晃动","sceneType":"风景/动物/人物/街景/美食/交通","subject":"核心主体","aestheticTier":"high|mid|low","hasFace":true|false,"faceCenterX":0.5,"faceCenterY":0.45}]`,
+    },
+  ];
+
+  for (const f of frames) {
+    const b64 = fs.readFileSync(f.jpgPath).toString('base64');
+    contentParts.push({
+      type: 'image_url',
+      image_url: { url: `data:image/jpeg;base64,${b64}` },
+    });
+  }
+
+  try {
+    const res = await client.chat.completions.create({
+      model: secrets.multimodalVlModel || 'qwen-vl-max',
+      messages: [{ role: 'user', content: contentParts as unknown as string }],
+      max_tokens: 900,
+    });
+    const text = res.choices[0]?.message?.content ?? '[]';
+    const arrMatch = text.match(/\[[\s\S]*\]/);
+    const parsedArr = JSON.parse(arrMatch ? arrMatch[0] : '[]') as unknown[];
+    if (!Array.isArray(parsedArr) || parsedArr.length === 0) {
+      throw new Error('empty_array');
+    }
+    return frames.map((f, idx) => {
+      const rawItem = parsedArr[idx] ?? parsedArr[0] ?? {};
+      const parsed = VisualTagSchema.safeParse(rawItem);
+      const val = parsed.success ? parsed.data : VisualTagSchema.parse({});
+      return {
+        ...val,
+        startMs: f.startMs,
+        endMs: f.endMs,
+        keyframeRelPath: f.keyframeRelPath,
+      };
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message !== 'empty_array') {
+      const status = typeof err === 'object' && err !== null && 'status' in err ? Number((err as { status: unknown }).status) : 500;
+      if (status === 401 || status === 403 || status === 429) {
+        throw classifyError('视觉打标服务', err, [secrets.multimodalApiKey]);
+      }
+    }
+    // Graceful fallback: analyze middle frame if batched multi-image call returned unparseable output
+    const mid = frames[Math.floor(frames.length / 2)]!;
+    const fallbackTag = await analyzeKeyframeBase64(mid.jpgPath, filename, secrets);
+    return frames.map((f) => ({
+      ...fallbackTag,
+      startMs: f.startMs,
+      endMs: f.endMs,
+      keyframeRelPath: f.keyframeRelPath,
+    }));
+  }
+}
+
 export async function analyzeKeyframeBase64(
   jpgPath: string,
   filename: string,

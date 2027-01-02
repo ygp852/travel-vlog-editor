@@ -56,13 +56,13 @@ export const ImportView: React.FC<Props> = ({ detail, onRefresh, onEnterStudio, 
     }
   };
 
-  const handleStartIndex = async (confirmCost = false, retryFailedOnly = false) => {
+  const handleStartIndex = async (confirmCost = false, retryFailedOnly = false, reanalyzeVisuals = false) => {
     setBusy(true);
     try {
-      await api.startIndexing(detail.album.id, { confirmCost, retryFailedOnly });
+      await api.startIndexing(detail.album.id, { confirmCost, retryFailedOnly, reanalyzeVisuals });
       setCostModal(null);
       await onRefresh();
-      onToast('已启动后台双轨智能建库');
+      onToast(reanalyzeVisuals ? '已启动多帧深度重扫（每 3 秒看清动作高潮）' : '已启动后台双轨智能建库');
     } catch (err) {
       if (err instanceof ApiRequestError && err.status === 402 && err.payload.estimate) {
         setCostModal(err.payload.estimate as NonNullable<typeof costModal>);
@@ -116,14 +116,24 @@ export const ImportView: React.FC<Props> = ({ detail, onRefresh, onEnterStudio, 
             {failedAssets.length > 0 ? ` · ${failedAssets.length} 条失败` : ''}
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
             className="btn-ghost"
             disabled={busy || isIndexing || detail.assets.length === 0}
-            onClick={() => handleStartIndex(false, false)}
+            onClick={() => handleStartIndex(false, false, false)}
           >
             <Sparkles size={15} /> {isIndexing ? '建库进行中…' : '开始智能建库'}
           </button>
+          {usableReadyCount > 0 && (
+            <button
+              className="btn-ghost"
+              disabled={busy || isIndexing}
+              onClick={() => handleStartIndex(true, false, true)}
+              title="按每 3 秒密集多帧重新分析已有视频，让 AI 真正看清动作高潮与稳度"
+            >
+              <RefreshCw size={14} /> 深度重扫多帧
+            </button>
+          )}
           <button
             className="btn-primary"
             disabled={usableReadyCount === 0}

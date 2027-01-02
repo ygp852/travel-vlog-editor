@@ -48,6 +48,32 @@ export const FancyTitleSchema = z.object({
 });
 export type FancyTitle = z.infer<typeof FancyTitleSchema>;
 
+export const GraphicCardKindSchema = z.enum(['opening_slate', 'doc_card', 'location_bar', 'variety_pop']);
+export type GraphicCardKind = z.infer<typeof GraphicCardKindSchema>;
+
+export const GraphicCardSchema = z.object({
+  kind: GraphicCardKindSchema.default('doc_card'),
+  title: z.string().min(1),
+  subtitle: z.string().default(''),
+  badge: z.string().default(''),
+});
+export type GraphicCard = z.infer<typeof GraphicCardSchema>;
+
+export const StylePresetSchema = z.enum(['documentary', 'cinematic_vlog', 'lively_edu', 'custom']);
+export type StylePreset = z.infer<typeof StylePresetSchema>;
+
+export const ColorGradeSchema = z.enum(['none', 'documentary_natural', 'warm_savanna', 'cinematic_teal', 'fresh_film']);
+export type ColorGrade = z.infer<typeof ColorGradeSchema>;
+
+export const TransitionStyleSchema = z.enum(['cut', 'dissolve', 'fade_black']);
+export type TransitionStyle = z.infer<typeof TransitionStyleSchema>;
+
+export const SfxCueSchema = z.enum(['none', 'whoosh', 'chime', 'shutter']);
+export type SfxCue = z.infer<typeof SfxCueSchema>;
+
+export const NarratorVoiceSchema = z.enum(['Ethan', 'Cherry', 'Serena', 'Chelsie']);
+export type NarratorVoice = z.infer<typeof NarratorVoiceSchema>;
+
 export const SpotlightCalloutSchema = z.object({
   label: z.string().min(1),
   targetQuery: z.string().default(''),
@@ -70,8 +96,13 @@ export const ScriptClipSchema = z.object({
   muteVideoOnly: z.boolean().default(false),
   originalText: z.string().default(''),
   editedText: z.string().default(''),
+  narrationText: z.string().default(''),
+  voiceoverRelPath: z.string().nullable().optional(),
+  voiceoverSource: z.enum(['none', 'ai_tts', 'user_record']).default('none'),
   fancyTitle: FancyTitleSchema.nullable().optional(),
+  graphicCard: GraphicCardSchema.nullable().optional(),
   spotlights: z.array(SpotlightCalloutSchema).default([]),
+  sfxCue: SfxCueSchema.default('none'),
   cropMode: CropModeSchema.default('face_center'),
   brollOverlays: z.array(BrollOverlaySchema).default([]),
   alternatives: z.array(AlternativeShotSchema).default([]),
@@ -88,6 +119,11 @@ export const ScriptContentSchema = z.object({
   directorNote: z.string().default(''),
   targetDurationSec: z.number().positive(),
   aspectRatio: AspectRatioSchema.default('9:16'),
+  stylePreset: StylePresetSchema.default('documentary'),
+  colorGrade: ColorGradeSchema.default('documentary_natural'),
+  transitionStyle: TransitionStyleSchema.default('dissolve'),
+  denoiseEnabled: z.boolean().default(true),
+  narratorVoice: NarratorVoiceSchema.default('Ethan'),
   musicMode: MusicModeSchema.default('builtin'),
   musicTrackId: z.string().default('warm-plateau'),
   musicReason: z.string().default(''),

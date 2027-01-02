@@ -144,7 +144,7 @@ export const api = {
     }),
   rescueAsset: (assetId: string) => req<{ ok: boolean; asset: MediaAssetRecord }>(`/api/assets/${assetId}/rescue`, { method: 'POST' }),
 
-  startIndexing: (albumId: string, opts?: { confirmCost?: boolean; retryFailedOnly?: boolean }) =>
+  startIndexing: (albumId: string, opts?: { confirmCost?: boolean; retryFailedOnly?: boolean; reanalyzeVisuals?: boolean }) =>
     req<{ ok: boolean; status: string; jobId?: string }>(`/api/albums/${albumId}/index`, {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
@@ -152,6 +152,43 @@ export const api = {
   getJob: (jobId: string) => req<{ job: JobRecord }>(`/api/jobs/${jobId}`),
   cancelJob: (jobId: string) => req<{ ok: boolean }>(`/api/jobs/${jobId}/cancel`, { method: 'POST' }),
 
+  directorChat: (
+    albumId: string,
+    payload: { messages: Array<{ role: 'user' | 'assistant'; text: string }>; hasExistingDraft: boolean },
+  ) =>
+    req<{ ok: boolean; action: 'ask' | 'execute'; reply: string; quickReplies: string[]; proposedBrief?: string }>(
+      `/api/albums/${albumId}/director/chat`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  generateClipTts: (draftId: string, clipId: string, payload: { text?: string; voice?: string }) =>
+    req<{ ok: boolean; voiceoverRelPath: string; durationMs: number; version: DraftDetail['version'] }>(
+      `/api/drafts/${draftId}/clips/${clipId}/tts`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  generateAllTts: (draftId: string, payload: { voice?: string }) =>
+    req<{ ok: boolean; count: number; version: DraftDetail['version'] }>(
+      `/api/drafts/${draftId}/tts-all`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  uploadClipVoiceover: async (
+    draftId: string,
+    clipId: string,
+    file: Blob,
+    filename = 'voiceover.webm',
+  ): Promise<{ ok: boolean; voiceoverRelPath: string; durationMs: number; version: DraftDetail['version'] }> => {
+    const form = new FormData();
+    form.append('file', file, filename);
+    const res = await fetch(`/api/drafts/${draftId}/clips/${clipId}/voiceover`, {
+      method: 'POST',
+      credentials: 'include',
+      body: form,
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      throw new ApiRequestError(res.status, String(data.error ?? data.message ?? `保存录音失败 (${res.status})`), data);
+    }
+    return data as { ok: boolean; voiceoverRelPath: string; durationMs: number; version: DraftDetail['version'] };
+  },
   generateDraft: (
     albumId: string,
     payload: { title?: string; instruction: string; tier: 'short' | 'long'; aspectRatio: AspectRatio; musicMode: MusicMode; cleanPace: CleanPace },

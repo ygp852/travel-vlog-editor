@@ -49,7 +49,7 @@ const DEFAULT_SECRETS: StoredSecrets = {
 export function ensureDataDirLayout(dataDir: string): void {
   const abs = path.resolve(dataDir);
   fs.mkdirSync(abs, { recursive: true });
-  for (const sub of ['proxies', 'keyframes', 'music', 'exports', 'tmp']) {
+  for (const sub of ['proxies', 'keyframes', 'music', 'exports', 'tmp', 'voiceovers', 'sfx']) {
     fs.mkdirSync(path.join(abs, sub), { recursive: true });
   }
 }

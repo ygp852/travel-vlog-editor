@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AppConfigManager } from '../config.js';
 import type { StudioDatabase } from '../db.js';
-import { AiApiError, analyzeKeyframeBase64, estimateIndexingCost, transcribeAudioDirect } from './ai.js';
+import { AiApiError, analyzeMultiKeyframesBase64, estimateIndexingCost, transcribeAudioDirect, type MultiFrameInput } from './ai.js';
 import { computeFileFingerprint, scanSourceDirectory } from './fingerprint.js';
 import {
   copyLrfAsProxy,
@@ -141,7 +141,7 @@ export async function startAlbumIndexingJob(
   db: StudioDatabase,
   config: AppConfigManager,
   albumId: string,
-  options: { confirmCost?: boolean; retryFailedOnly?: boolean; simulatedDurationSec?: number } = {},
+  options: { confirmCost?: boolean; retryFailedOnly?: boolean; reanalyzeVisuals?: boolean; simulatedDurationSec?: number } = {},
 ): Promise<
   | { status: 'confirmation_required'; estimate: ReturnType<typeof estimateIndexingCost> }
   | { status: 'already_running'; job: ReturnType<StudioDatabase['getJob']> }
@@ -153,9 +153,11 @@ export async function startAlbumIndexingJob(
   }
 
   const allAssets = db.listMediaAssets(albumId);
-  const targets = options.retryFailedOnly
-    ? allAssets.filter((a) => a.indexStatus === 'failed')
-    : allAssets.filter((a) => a.indexStatus !== 'done');
+  const targets = options.reanalyzeVisuals
+    ? allAssets.filter((a) => a.qualityFlag === 'ok' || a.rescuedByUser)
+    : options.retryFailedOnly
+      ? allAssets.filter((a) => a.indexStatus === 'failed')
+      : allAssets.filter((a) => a.indexStatus !== 'done');
 
   if (targets.length === 0) {
     throw new Error('当前没有待建库的素材');
@@ -311,17 +313,35 @@ async function runIndexPipeline(
         );
       }
 
-      // 4. B-roll Keyframe & Vision tagging (Base64 direct)
-      const kfRel = `keyframes/${albumId}/${asset.id}_0.jpg`;
-      const kfAbs = path.join(dataDir, kfRel);
-      const midMs = Math.floor(asset.durationMs / 2);
-      const kfOk = await extractKeyframeJpg(proxyAbs, midMs, kfAbs);
-      if (kfOk) {
-        const tag = await analyzeKeyframeBase64(kfAbs, asset.filename, secrets);
-        db.replaceVisualSegments(asset.id, [
-          {
-            startMs: 0,
-            endMs: asset.durationMs,
+      // 4. V2 Dense multi-frame Keyframe & Vision tagging (3-8 frames per clip for real action-level editing)
+      const durMs = Math.max(1000, asset.durationMs);
+      const frameCount = durMs < 5000 ? 2 : Math.min(8, Math.max(3, Math.round(durMs / 3500)));
+      const segDurMs = Math.floor(durMs / frameCount);
+      const sampledFrames: MultiFrameInput[] = [];
+      for (let fIdx = 0; fIdx < frameCount; fIdx++) {
+        const segStart = fIdx * segDurMs;
+        const segEnd = fIdx === frameCount - 1 ? durMs : (fIdx + 1) * segDurMs;
+        const sampleMs = Math.min(Math.max(200, Math.round((segStart + segEnd) / 2)), Math.max(200, durMs - 200));
+        const kfRel = `keyframes/${albumId}/${asset.id}_${fIdx}.jpg`;
+        const kfAbs = path.join(dataDir, kfRel);
+        const ok = await extractKeyframeJpg(proxyAbs, sampleMs, kfAbs);
+        if (ok) {
+          sampledFrames.push({
+            startMs: segStart,
+            endMs: segEnd,
+            sampleMs,
+            jpgPath: kfAbs,
+            keyframeRelPath: kfRel,
+          });
+        }
+      }
+      if (sampledFrames.length > 0) {
+        const tags = await analyzeMultiKeyframesBase64(sampledFrames, asset.filename, secrets);
+        db.replaceVisualSegments(
+          asset.id,
+          tags.map((tag) => ({
+            startMs: tag.startMs,
+            endMs: tag.endMs,
             description: tag.description,
             sceneType: tag.sceneType,
             subject: tag.subject,
@@ -329,9 +349,9 @@ async function runIndexPipeline(
             hasFace: tag.hasFace,
             faceCenterX: tag.faceCenterX,
             faceCenterY: tag.faceCenterY,
-            keyframeRelPath: kfRel,
-          },
-        ]);
+            keyframeRelPath: tag.keyframeRelPath,
+          })),
+        );
       }
 
       db.updateMediaAsset(asset.id, { indexStatus: 'done', errorMsg: null });

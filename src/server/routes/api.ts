@@ -11,13 +11,19 @@ import {
   AspectRatioSchema,
   CleanPaceSchema,
   MusicModeSchema,
+  NarratorVoiceSchema,
   ScriptContentSchema,
 } from '../../shared/schema.js';
 import type { AppConfigManager } from '../config.js';
 import type { StudioDatabase } from '../db.js';
 import { isLoopbackIp, LanAuthGuard, redactSecrets } from '../security.js';
 import { testDirectorConnection, testMultimodalConnection } from '../core/ai.js';
-import { generateInitialScript, reviseScriptWithInstruction, syncBrollOverlaysWithKeepRanges } from '../core/director.js';
+import {
+  chatWithDirector,
+  generateInitialScript,
+  reviseScriptWithInstruction,
+  syncBrollOverlaysWithKeepRanges,
+} from '../core/director.js';
 import { exportJianyingDraft, ExportManager } from '../core/exporter.js';
 import { rebindSourceRootPath, scanAndImportSourceRoot, startAlbumIndexingJob } from '../core/indexer.js';
 import { checkMediaEngineReady } from '../core/media.js';
@@ -28,6 +34,11 @@ import {
   saveUploadedAudioTrack,
   searchFreeMusicCatalog,
 } from '../core/music.js';
+import {
+  NARRATOR_VOICES,
+  saveUserVoiceoverRecording,
+  synthesizeBailianVoiceover,
+} from '../core/voiceover.js';
 
 export interface ServerRuntimeContext {
   config: AppConfigManager;
@@ -435,6 +446,7 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
     const body = (await c.req.json().catch(() => ({}))) as {
       confirmCost?: boolean;
       retryFailedOnly?: boolean;
+      reanalyzeVisuals?: boolean;
       simulatedDurationSec?: number;
     };
     const res = await startAlbumIndexingJob(ctx.getDb(), ctx.config, albumId, body);
@@ -451,6 +463,136 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
     const job = ctx.getDb().getJob(c.req.param('jobId'));
     if (!job) return c.json({ ok: false, error: '任务不存在' }, 404);
     return c.json({ job });
+  });
+
+  // ---- V2 Conversational AI Producer (asks clarifying questions before cutting) ----
+  app.post('/api/albums/:id/director/chat', async (c) => {
+    const db = ctx.getDb();
+    const albumId = c.req.param('id');
+    if (!db.getAlbum(albumId)) return c.json({ ok: false, error: '专辑不存在' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      messages?: Array<{ role: 'user' | 'assistant'; text: string }>;
+      hasExistingDraft?: boolean;
+    };
+    const messages = Array.isArray(body.messages) ? body.messages.filter((m) => m && typeof m.text === 'string' && m.text.trim()) : [];
+    if (messages.length === 0) {
+      return c.json({ ok: false, error: '请先说说你的想法' }, 400);
+    }
+    const reply = await chatWithDirector(db, albumId, messages, Boolean(body.hasExistingDraft), ctx.config.getSecrets());
+    return c.json({ ok: true, ...reply });
+  });
+
+  // ---- V2 Dual-Mode Voiceover (Alibaba Bailian AI TTS + User Real Recording) ----
+  app.get('/api/voiceover/voices', (c) => {
+    return c.json({ ok: true, voices: NARRATOR_VOICES });
+  });
+
+  app.post('/api/drafts/:draftId/clips/:clipId/tts', async (c) => {
+    const db = ctx.getDb();
+    const draftId = c.req.param('draftId');
+    const clipId = c.req.param('clipId');
+    const draft = db.getDraftMeta(draftId);
+    const latest = db.getLatestVersion(draftId);
+    if (!draft || !latest) return c.json({ ok: false, error: '剧本不存在' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { text?: string; voice?: string };
+    const next = JSON.parse(JSON.stringify(latest.content)) as typeof latest.content;
+    const clip = next.clips.find((cl) => cl.clipId === clipId);
+    if (!clip) return c.json({ ok: false, error: '镜头不存在' }, 404);
+    const text = String(body.text ?? clip.narrationText ?? clip.editedText ?? '').trim();
+    if (!text) return c.json({ ok: false, error: '请先填写旁白文案' }, 400);
+    const voice = NarratorVoiceSchema.catch(next.narratorVoice || 'Ethan').parse(body.voice ?? next.narratorVoice);
+    try {
+      const result = await synthesizeBailianVoiceover({
+        text,
+        voice,
+        secrets: ctx.config.getSecrets(),
+        dataDir: ctx.config.getDataDir(),
+        albumId: draft.albumId,
+        clipId,
+      });
+      clip.narrationText = text;
+      clip.editedText = text;
+      clip.voiceoverRelPath = result.voiceoverRelPath;
+      clip.voiceoverSource = 'ai_tts';
+      clip.manuallyEdited = true;
+      next.narratorVoice = voice;
+      const saved = db.appendScriptVersion(draftId, `AI 旁白配音：${clip.title || clipId}`, next);
+      return c.json({ ok: true, voiceoverRelPath: result.voiceoverRelPath, durationMs: result.durationMs, version: saved });
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : 'AI 配音失败' }, 400);
+    }
+  });
+
+  app.post('/api/drafts/:draftId/tts-all', async (c) => {
+    const db = ctx.getDb();
+    const draftId = c.req.param('draftId');
+    const draft = db.getDraftMeta(draftId);
+    const latest = db.getLatestVersion(draftId);
+    if (!draft || !latest) return c.json({ ok: false, error: '剧本不存在' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { voice?: string };
+    const next = JSON.parse(JSON.stringify(latest.content)) as typeof latest.content;
+    const voice = NarratorVoiceSchema.catch(next.narratorVoice || 'Ethan').parse(body.voice ?? next.narratorVoice);
+    next.narratorVoice = voice;
+    let count = 0;
+    try {
+      for (const clip of next.clips) {
+        const text = (clip.narrationText || '').trim();
+        if (!text) continue;
+        const result = await synthesizeBailianVoiceover({
+          text,
+          voice,
+          secrets: ctx.config.getSecrets(),
+          dataDir: ctx.config.getDataDir(),
+          albumId: draft.albumId,
+          clipId: clip.clipId,
+        });
+        clip.voiceoverRelPath = result.voiceoverRelPath;
+        clip.voiceoverSource = 'ai_tts';
+        if (!clip.editedText.trim()) clip.editedText = text;
+        count += 1;
+      }
+      if (count === 0) {
+        return c.json({ ok: false, error: '当前剧本还没有旁白文案，请先让 AI 导演帮你写旁白稿' }, 400);
+      }
+      const saved = db.appendScriptVersion(draftId, `一键生成全片 AI 旁白（${count} 段）`, next);
+      return c.json({ ok: true, count, version: saved });
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : '批量配音失败' }, 400);
+    }
+  });
+
+  app.post('/api/drafts/:draftId/clips/:clipId/voiceover', async (c) => {
+    const db = ctx.getDb();
+    const draftId = c.req.param('draftId');
+    const clipId = c.req.param('clipId');
+    const draft = db.getDraftMeta(draftId);
+    const latest = db.getLatestVersion(draftId);
+    if (!draft || !latest) return c.json({ ok: false, error: '剧本不存在' }, 404);
+    const next = JSON.parse(JSON.stringify(latest.content)) as typeof latest.content;
+    const clip = next.clips.find((cl) => cl.clipId === clipId);
+    if (!clip) return c.json({ ok: false, error: '镜头不存在' }, 404);
+    try {
+      const form = await c.req.formData();
+      const file = form.get('file');
+      if (!file || typeof file === 'string') {
+        return c.json({ ok: false, error: '请录制或选择旁白音频文件' }, 400);
+      }
+      const buf = Buffer.from(await file.arrayBuffer());
+      const res = await saveUserVoiceoverRecording({
+        fileBuf: buf,
+        originalFilename: file.name || 'voiceover.webm',
+        dataDir: ctx.config.getDataDir(),
+        albumId: draft.albumId,
+        clipId,
+      });
+      clip.voiceoverRelPath = res.voiceoverRelPath;
+      clip.voiceoverSource = 'user_record';
+      clip.manuallyEdited = true;
+      const saved = db.appendScriptVersion(draftId, `真人录制旁白：${clip.title || clipId}`, next);
+      return c.json({ ok: true, voiceoverRelPath: res.voiceoverRelPath, durationMs: res.durationMs, version: saved });
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : '保存录音失败' }, 400);
+    }
   });
 
   // ---- AI Director & Drafts (F03 / RULE-06) ----
@@ -608,10 +750,10 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
     return c.json({ ok: true, ...result });
   });
 
-  // ---- Media Streaming (proxies, keyframes, music, exports) with Range support & strict subdir jail ----
+  // ---- Media Streaming (proxies, keyframes, music, voiceovers, exports) with Range support & strict subdir jail ----
   const serveMediaFile = (
     c: Context,
-    allowedSubDir: 'proxies' | 'keyframes' | 'music' | 'exports',
+    allowedSubDir: 'proxies' | 'keyframes' | 'music' | 'exports' | 'voiceovers',
     absPath: string,
     contentType: string,
   ): Response => {
@@ -726,6 +868,16 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
     }
     const file = path.join(ctx.config.getDataDir(), 'exports', albumId, filename);
     return serveMediaFile(c, 'exports', file, 'video/mp4');
+  });
+
+  app.get('/media/voiceover/:albumId/:filename', (c) => {
+    const albumId = c.req.param('albumId');
+    const filename = c.req.param('filename');
+    if (!isSafePathSegment(albumId) || !isSafePathSegment(filename)) {
+      return c.json({ ok: false, error: '非法路径参数' }, 400);
+    }
+    const file = path.join(ctx.config.getDataDir(), 'voiceovers', albumId, filename);
+    return serveMediaFile(c, 'voiceovers', file, 'audio/mpeg');
   });
 
   return app;

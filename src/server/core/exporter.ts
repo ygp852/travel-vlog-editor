@@ -1,14 +1,61 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
-import type { EvalMetricRecord, MediaAssetRecord, ScriptClip, ScriptContent } from '../../shared/schema.js';
+import { promisify } from 'node:util';
+import type { ColorGrade, EvalMetricRecord, MediaAssetRecord, ScriptClip, ScriptContent } from '../../shared/schema.js';
 import type { AppConfigManager } from '../config.js';
 import type { StudioDatabase } from '../db.js';
 import { computeClipEffectiveDurationMs } from './director.js';
 import { computeFileFingerprint } from './fingerprint.js';
-import { probeVideo, resolveSourceSlice, runFfmpegCancellable } from './media.js';
+import { renderClipOverlayPng } from './graphics.js';
+import { getFfmpegBin, probeVideo, resolveSourceSlice, runFfmpegCancellable } from './media.js';
 import { ensureTrackFile } from './music.js';
+import { ensureSfxFile } from './sfx.js';
+
+const execFileAsync = promisify(execFile);
+
+let cachedHwEncoder: 'h264_videotoolbox' | 'libx264' | null = null;
+
+export async function resolveVideoEncoder(): Promise<'h264_videotoolbox' | 'libx264'> {
+  if (cachedHwEncoder) return cachedHwEncoder;
+  if (process.platform === 'darwin') {
+    try {
+      const { stdout } = await execFileAsync(getFfmpegBin(), ['-hide_banner', '-encoders'], { timeout: 5000 });
+      if (stdout.includes('h264_videotoolbox')) {
+        cachedHwEncoder = 'h264_videotoolbox';
+        return cachedHwEncoder;
+      }
+    } catch {
+      // Fallback to software x264
+    }
+  }
+  cachedHwEncoder = 'libx264';
+  return cachedHwEncoder;
+}
+
+function buildVideoCodecArgs(encoder: 'h264_videotoolbox' | 'libx264', crf = '21'): string[] {
+  if (encoder === 'h264_videotoolbox') {
+    return ['-c:v', 'h264_videotoolbox', '-b:v', '8M', '-pix_fmt', 'yuv420p'];
+  }
+  return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', crf, '-pix_fmt', 'yuv420p'];
+}
+
+export function buildColorGradeFilter(grade: ColorGrade | undefined): string {
+  switch (grade) {
+    case 'documentary_natural':
+      return ',eq=contrast=1.06:saturation=1.07:brightness=0.01,colorbalance=rs=0.015:gs=0.008:bs=-0.015';
+    case 'warm_savanna':
+      return ',eq=contrast=1.08:saturation=1.13:brightness=0.015,colorbalance=rs=0.05:gs=0.015:bs=-0.05:rm=0.03:bm=-0.03';
+    case 'cinematic_teal':
+      return ',eq=contrast=1.10:saturation=1.10,colorbalance=rs=-0.045:gs=0.01:bs=0.055:rh=0.05:gh=0.01:bh=-0.045';
+    case 'fresh_film':
+      return ',eq=contrast=1.04:saturation=1.09:brightness=0.025,colorbalance=rs=-0.01:gs=0.025:bs=0.025';
+    default:
+      return '';
+  }
+}
 
 export interface ActiveExportHandle {
   controller: AbortController;
@@ -220,13 +267,12 @@ export class ExportManager {
     const dataDir = config.getDataDir();
     const targetW = script.aspectRatio === '9:16' ? 1080 : 1920;
     const targetH = script.aspectRatio === '9:16' ? 1920 : 1080;
+    const encoder = await resolveVideoEncoder();
     let finalOutPath: string | null = null;
 
     try {
       const segFiles: string[] = [];
-      const subtitleItems: Array<{ startSec: number; endSec: number; text: string }> = [];
-      const fancyTitleItems: Array<{ startSec: number; endSec: number; text: string; style: 'banner_yellow' | 'location_pill' | 'cinematic_top' }> = [];
-      const spotlightItems: Array<{ startSec: number; endSec: number; label: string; x: number; y: number }> = [];
+      const segDurationsSec: number[] = [];
       let cursorSec = 0;
 
       for (let i = 0; i < script.clips.length; i++) {
@@ -236,7 +282,7 @@ export class ExportManager {
         const asset = assetsById.get(clip.assetId)!;
 
         db.updateJob(jobId, {
-          stage: `高清套底第 ${i + 1}/${script.clips.length} 段：${clip.title || asset.filename}`,
+          stage: `高清套底与动态包装第 ${i + 1}/${script.clips.length} 段：${clip.title || asset.filename}`,
           completedItems: i,
           progress: Math.round(((i + 1) / (script.clips.length + 2)) * 80),
         });
@@ -245,21 +291,39 @@ export class ExportManager {
           ? clip.keepRanges
           : [{ startMs: clip.sourceInMs, endMs: clip.sourceOutMs }];
 
-        const clipStartCursor = cursorSec;
+        // Render studio-grade vector PNG overlay for this clip (graphicCard + spotlights + cinema subtitle)
+        const overlayPngPath = path.join(tempDir, `overlay_${i}.png`);
+        const subtitleText = script.subtitleEnabled
+          ? (clip.narrationText.trim() || (!clip.muteVideoOnly ? clip.editedText.trim() : ''))
+          : '';
+        const hasOverlayPng = renderClipOverlayPng({
+          outPath: overlayPngPath,
+          aspectRatio: script.aspectRatio,
+          graphicCard: clip.graphicCard ?? null,
+          legacyFancyTitle: clip.fancyTitle ?? null,
+          spotlights: clip.spotlights ?? [],
+          subtitleText,
+        });
+
+        // Resolve optional voiceover MP3 & SFX MP3 for this clip
+        const voAbs = clip.voiceoverRelPath ? path.join(dataDir, clip.voiceoverRelPath) : null;
+        const validVoPath = voAbs && fs.existsSync(voAbs) ? voAbs : null;
+        const sfxPath = clip.sfxCue && clip.sfxCue !== 'none' ? await ensureSfxFile(dataDir, clip.sfxCue) : null;
+
         for (let rIdx = 0; rIdx < ranges.length; rIdx++) {
           const range = ranges[rIdx]!;
           const segDurMs = Math.max(300, range.endMs - range.startMs);
           const segOut = path.join(tempDir, `seg_${i}_${rIdx}.mp4`);
+          const isFirstRange = rIdx === 0;
 
           // Check if clip has B-roll overlay on first range (RULE-11: short B-roll falls back to A-roll video!)
-          const overlay = rIdx === 0 ? clip.brollOverlays[0] : undefined;
+          const overlay = isFirstRange ? clip.brollOverlays[0] : undefined;
           if (overlay && assetMasterPaths.has(overlay.assetId)) {
             const ovPath = assetMasterPaths.get(overlay.assetId)!;
             const ovAsset = assetsById.get(overlay.assetId)!;
             const ovAvailMs = Math.max(300, Math.min(overlay.sourceOutMs - overlay.sourceInMs, ovAsset.durationMs - overlay.sourceInMs));
             const brollPartMs = Math.min(segDurMs, ovAvailMs);
 
-            // Render part 1: B-roll visual + A-roll audio
             const part1Out = path.join(tempDir, `seg_${i}_${rIdx}_p1.mp4`);
             await this.renderSegmentWithOverlay(
               masterPath,
@@ -275,10 +339,18 @@ export class ExportManager {
               part1Out,
               signal,
               jobId,
+              {
+                colorGrade: script.colorGrade,
+                denoise: script.denoiseEnabled,
+                overlayPngPath: hasOverlayPng ? overlayPngPath : null,
+                voiceoverPath: isFirstRange ? validVoPath : null,
+                sfxPath: isFirstRange ? sfxPath : null,
+                encoder,
+              },
             );
             segFiles.push(part1Out);
+            segDurationsSec.push(brollPartMs / 1000);
 
-            // RULE-11: If B-roll is shorter than A-roll duration, smoothly fall back to original A-roll video!
             if (segDurMs - brollPartMs >= 300) {
               const part2Out = path.join(tempDir, `seg_${i}_${rIdx}_p2.mp4`);
               await this.renderSingleSegment(
@@ -293,8 +365,17 @@ export class ExportManager {
                 part2Out,
                 signal,
                 jobId,
+                {
+                  colorGrade: script.colorGrade,
+                  denoise: script.denoiseEnabled,
+                  overlayPngPath: hasOverlayPng ? overlayPngPath : null,
+                  voiceoverPath: null,
+                  sfxPath: null,
+                  encoder,
+                },
               );
               segFiles.push(part2Out);
+              segDurationsSec.push((segDurMs - brollPartMs) / 1000);
             }
           } else {
             await this.renderSingleSegment(
@@ -309,74 +390,88 @@ export class ExportManager {
               segOut,
               signal,
               jobId,
+              {
+                colorGrade: script.colorGrade,
+                denoise: script.denoiseEnabled,
+                overlayPngPath: hasOverlayPng ? overlayPngPath : null,
+                voiceoverPath: isFirstRange ? validVoPath : null,
+                sfxPath: isFirstRange ? sfxPath : null,
+                encoder,
+              },
             );
             segFiles.push(segOut);
+            segDurationsSec.push(segDurMs / 1000);
           }
 
           cursorSec += segDurMs / 1000;
-        }
-
-        // Emit one consolidated subtitle window per clip (avoids duplicating text when keepRanges has multiple segments)
-        if (script.subtitleEnabled && !clip.muteVideoOnly && clip.editedText.trim() && cursorSec > clipStartCursor) {
-          subtitleItems.push({
-            startSec: clipStartCursor,
-            endSec: cursorSec,
-            text: clip.editedText.trim(),
-          });
-        }
-        if (clip.fancyTitle?.text?.trim() && cursorSec > clipStartCursor) {
-          fancyTitleItems.push({
-            startSec: clipStartCursor,
-            endSec: cursorSec,
-            text: clip.fancyTitle.text.trim(),
-            style: clip.fancyTitle.style ?? 'banner_yellow',
-          });
-        }
-        if (clip.spotlights && clip.spotlights.length > 0 && cursorSec > clipStartCursor) {
-          for (const sp of clip.spotlights) {
-            if (sp.label.trim()) {
-              spotlightItems.push({
-                startSec: clipStartCursor,
-                endSec: cursorSec,
-                label: sp.label.trim(),
-                x: sp.x,
-                y: sp.y,
-              });
-            }
-          }
         }
       }
 
       if (signal.aborted) throw new Error('EXPORT_CANCELLED');
 
-      // Concat all segments (unified 30fps CFR, identical dimensions/codec)
-      db.updateJob(jobId, { stage: '拼接成片与混音/字幕合成中', progress: 85 });
-      const concatListPath = path.join(tempDir, 'concat.txt');
-      fs.writeFileSync(
-        concatListPath,
-        segFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join('\n'),
-        'utf8',
-      );
+      // Merge segments: smooth xfade dissolve/fadeblack when transitionStyle != 'cut' and segments are long enough
+      db.updateJob(jobId, { stage: '丝滑转场拼接与广播级混音合成中', progress: 85 });
       const mergedPath = path.join(tempDir, 'merged.mp4');
-      await runFfmpegCancellable(
-        ['-y', '-f', 'concat', '-safe', '0', '-i', concatListPath, '-c', 'copy', mergedPath],
-        signal,
-        (c) => { const h = this.activeExports.get(jobId); if (h) h.child = c; },
-      );
+      const transDur = 0.4;
+      const canXfade =
+        script.transitionStyle !== 'cut' &&
+        segFiles.length >= 2 &&
+        segFiles.length <= 16 &&
+        segDurationsSec.every((d) => d >= 1.2);
 
-      // Build ASS subtitle + fancy title + spotlight overlay file in WeChat Channels safe zone (RULE-08)
-      let assPath: string | null = null;
-      if ((script.subtitleEnabled && subtitleItems.length > 0) || fancyTitleItems.length > 0 || spotlightItems.length > 0) {
-        assPath = path.join(tempDir, 'subs.ass');
+      if (canXfade) {
+        try {
+          const xfadeArgs: string[] = ['-y'];
+          for (const f of segFiles) xfadeArgs.push('-i', f);
+          const xfadeType = script.transitionStyle === 'fade_black' ? 'fadeblack' : 'fade';
+          const vfChain: string[] = [];
+          const afChain: string[] = [];
+          let vPrev = '[0:v]';
+          let aPrev = '[0:a]';
+          let accDur = segDurationsSec[0]!;
+          for (let k = 1; k < segFiles.length; k++) {
+            const offset = Math.max(0.1, Number((accDur - transDur).toFixed(3)));
+            const vOut = k === segFiles.length - 1 ? '[vxf]' : `[vx${k}]`;
+            const aOut = k === segFiles.length - 1 ? '[axf]' : `[ax${k}]`;
+            vfChain.push(`${vPrev}[${k}:v]xfade=transition=${xfadeType}:duration=${transDur}:offset=${offset}${vOut}`);
+            afChain.push(`${aPrev}[${k}:a]acrossfade=d=${transDur}:c1=tri:c2=tri${aOut}`);
+            vPrev = vOut;
+            aPrev = aOut;
+            accDur = offset + segDurationsSec[k]!;
+          }
+          xfadeArgs.push(
+            '-filter_complex', `${vfChain.join(';')};${afChain.join(';')}`,
+            '-map', '[vxf]', '-map', '[axf]',
+            ...buildVideoCodecArgs(encoder, '20'),
+            '-r', '30', '-vsync', 'cfr', '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2',
+            mergedPath,
+          );
+          await runFfmpegCancellable(
+            xfadeArgs,
+            signal,
+            (c) => { const h = this.activeExports.get(jobId); if (h) h.child = c; },
+          );
+        } catch {
+          // Graceful fallback to fast stream concat
+          const concatListPath = path.join(tempDir, 'concat.txt');
+          fs.writeFileSync(concatListPath, segFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join('\n'), 'utf8');
+          await runFfmpegCancellable(
+            ['-y', '-f', 'concat', '-safe', '0', '-i', concatListPath, '-c', 'copy', mergedPath],
+            signal,
+            (c) => { const h = this.activeExports.get(jobId); if (h) h.child = c; },
+          );
+        }
+      } else {
+        const concatListPath = path.join(tempDir, 'concat.txt');
         fs.writeFileSync(
-          assPath,
-          buildSafeZoneAss(
-            script.subtitleEnabled ? subtitleItems : [],
-            script.aspectRatio,
-            fancyTitleItems,
-            spotlightItems,
-          ),
+          concatListPath,
+          segFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join('\n'),
           'utf8',
+        );
+        await runFfmpegCancellable(
+          ['-y', '-f', 'concat', '-safe', '0', '-i', concatListPath, '-c', 'copy', mergedPath],
+          signal,
+          (c) => { const h = this.activeExports.get(jobId); if (h) h.child = c; },
         );
       }
 
@@ -386,28 +481,15 @@ export class ExportManager {
       const exportRelPath = `exports/${albumId}/${outFilename}`;
       finalOutPath = path.join(dataDir, exportRelPath);
 
-      // Final pass: -14 LUFS loudness norm + audio ducking (if builtin music) + ASS safe-zone subtitles + 30fps CFR
+      // Final pass: -15 LUFS loudness norm + gentle BGM ducking (if builtin music) + 30fps CFR
       const finalArgs: string[] = ['-y', '-i', mergedPath];
       const filterParts: string[] = [];
+      const videoMap = '0:v';
 
-      let videoMap = '0:v';
-      if (assPath) {
-        const escapedAss = assPath
-          .replace(/\\/g, '/')
-          .replace(/:/g, '\\:')
-          .replace(/'/g, "\\'")
-          .replace(/\[/g, '\\[')
-          .replace(/\]/g, '\\]');
-        filterParts.push(`[0:v]ass='${escapedAss}'[vout]`);
-        videoMap = '[vout]';
-      }
-
-      let audioMap = '[aout]';
+      const audioMap = '[aout]';
       if (script.musicMode === 'builtin') {
         const bgmPath = await ensureTrackFile(dataDir, script.musicTrackId);
         finalArgs.push('-stream_loop', '-1', '-i', bgmPath);
-        // Normalize voice/ambient to -15 LUFS and BGM to -16 LUFS, then gently duck BGM only on loud speech
-        // (threshold=0.12, ratio=2.2) so outdoor wind never crushes BGM into silence!
         filterParts.push(
           `[0:a]loudnorm=I=-15:TP=-1.5:LRA=11,asplit=2[voice_sc][voice_mix]`,
           `[1:a]loudnorm=I=-16:TP=-2:LRA=9[bgm]`,
@@ -415,7 +497,6 @@ export class ExportManager {
           `[voice_mix][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]`,
         );
       } else {
-        // Clean mode: normalized voice & ambient only, zero BGM
         filterParts.push(`[0:a]loudnorm=I=-14:TP=-1.5:LRA=11[aout]`);
       }
 
@@ -423,12 +504,7 @@ export class ExportManager {
         '-filter_complex', filterParts.join(';'),
         '-map', videoMap,
         '-map', audioMap,
-        '-c:v', 'libx264',
-        '-preset', 'veryfast',
-        '-crf', '21',
-        '-r', '30',
-        '-vsync', 'cfr',
-        '-pix_fmt', 'yuv420p',
+        '-c:v', 'copy',
         '-c:a', 'aac',
         '-b:a', '192k',
         '-ar', '44100',
@@ -484,18 +560,20 @@ export class ExportManager {
     targetH: number,
     inputLabel: string,
     outputLabel: string,
+    colorGrade?: ColorGrade,
   ): string {
+    const cg = buildColorGradeFilter(colorGrade);
     if (cropMode === 'blur_fit') {
       return `${inputLabel}split=2[bg_src][fg_src];` +
         `[bg_src]scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH},boxblur=20:5[bg];` +
         `[fg_src]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease[fg];` +
-        `[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=30,setsar=1${outputLabel}`;
+        `[bg][fg]overlay=(W-w)/2:(H-h)/2${cg},fps=30,setsar=1${outputLabel}`;
     }
     const fx = Math.min(0.9, Math.max(0.1, asset.faceCenterX ?? 0.5));
     const fy = Math.min(0.9, Math.max(0.1, asset.faceCenterY ?? 0.45));
     return `${inputLabel}scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,` +
-      `crop=${targetW}:${targetH}:x='max(0,min(iw-${targetW},iw*${fx.toFixed(3)}-${targetW}/2))':y='max(0,min(ih-${targetH},ih*${fy.toFixed(3)}-${targetH}/2))',` +
-      `fps=30,setsar=1${outputLabel}`;
+      `crop=${targetW}:${targetH}:x='max(0,min(iw-${targetW},iw*${fx.toFixed(3)}-${targetW}/2))':y='max(0,min(ih-${targetH},ih*${fy.toFixed(3)}-${targetH}/2))'` +
+      `${cg},fps=30,setsar=1${outputLabel}`;
   }
 
   private async renderSingleSegment(
@@ -510,20 +588,80 @@ export class ExportManager {
     outPath: string,
     signal: AbortSignal,
     jobId: string,
+    fx?: {
+      colorGrade?: ColorGrade;
+      denoise?: boolean;
+      overlayPngPath?: string | null;
+      voiceoverPath?: string | null;
+      sfxPath?: string | null;
+      encoder: 'h264_videotoolbox' | 'libx264';
+    },
   ): Promise<void> {
     const slice = resolveSourceSlice({ filePath: masterPath, inMs, outMs: inMs + durMs, baseOffsetMs: 0 });
     const info = await probeVideo(masterPath);
-    const vf = this.buildVideoFramingFilter(cropMode, asset, targetW, targetH, '[0:v]', '[v]');
     const args: string[] = ['-y', '-ss', String(slice.seekStartSec), '-t', String(slice.durationSec), '-i', slice.filePath];
+    let nextInputIdx = 1;
+    const filters: string[] = [];
 
-    if (!info.hasAudio || muteAudio) {
-      args.push('-f', 'lavfi', '-t', String(slice.durationSec), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
-      args.push('-filter_complex', vf, '-map', '[v]', '-map', '1:a');
-    } else {
-      args.push('-filter_complex', vf, '-map', '[v]', '-map', '0:a');
+    // 1. Base video framing + film color grade
+    const baseLabel = fx?.overlayPngPath ? '[vbase]' : '[v]';
+    filters.push(this.buildVideoFramingFilter(cropMode, asset, targetW, targetH, '[0:v]', baseLabel, fx?.colorGrade));
+
+    // 2. Smooth fade-in/out vector graphic PNG overlay
+    if (fx?.overlayPngPath && fs.existsSync(fx.overlayPngPath)) {
+      const ovIdx = nextInputIdx++;
+      args.push('-loop', '1', '-framerate', '30', '-t', String(slice.durationSec), '-i', fx.overlayPngPath);
+      const fadeOutSt = Math.max(0.4, Number((slice.durationSec - 0.35).toFixed(2)));
+      filters.push(
+        `[${ovIdx}:v]format=rgba,fade=t=in:st=0.05:d=0.30:alpha=1,fade=t=out:st=${fadeOutSt}:d=0.28:alpha=1[ovg]`,
+        `[vbase][ovg]overlay=0:0:shortest=1,format=yuv420p[v]`,
+      );
     }
 
-    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-r', '30', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ar', '44100', '-ac', '2', '-shortest', outPath);
+    // 3. Audio chain: original audio (with optional wind denoise) + optional narrator voiceover + optional SFX
+    let baseAudioLabel = '';
+    if (!info.hasAudio || muteAudio) {
+      const nullIdx = nextInputIdx++;
+      args.push('-f', 'lavfi', '-t', String(slice.durationSec), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
+      filters.push(`[${nullIdx}:a]anull[abase]`);
+      baseAudioLabel = '[abase]';
+    } else {
+      const denoiseChain = fx?.denoise ? 'highpass=f=85,afftdn=nf=-22,' : '';
+      const ambGain = fx?.voiceoverPath ? 'volume=0.24' : 'volume=1.0';
+      filters.push(`[0:a]${denoiseChain}${ambGain},aresample=44100,aformat=channel_layouts=stereo[abase]`);
+      baseAudioLabel = '[abase]';
+    }
+
+    const mixInputs: string[] = [baseAudioLabel];
+    if (fx?.voiceoverPath && fs.existsSync(fx.voiceoverPath)) {
+      const voIdx = nextInputIdx++;
+      args.push('-i', fx.voiceoverPath);
+      filters.push(`[${voIdx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.0[voa]`);
+      mixInputs.push('[voa]');
+    }
+    if (fx?.sfxPath && fs.existsSync(fx.sfxPath)) {
+      const sfxIdx = nextInputIdx++;
+      args.push('-i', fx.sfxPath);
+      filters.push(`[${sfxIdx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.30[sfxa]`);
+      mixInputs.push('[sfxa]');
+    }
+
+    let finalAudioMap = baseAudioLabel;
+    if (mixInputs.length > 1) {
+      filters.push(`${mixInputs.join('')}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=1:normalize=0,alimiter=limit=0.95[amix_out]`);
+      finalAudioMap = '[amix_out]';
+    }
+
+    args.push(
+      '-filter_complex', filters.join(';'),
+      '-map', '[v]',
+      '-map', finalAudioMap,
+      ...buildVideoCodecArgs(fx?.encoder ?? 'libx264', '20'),
+      '-r', '30', '-vsync', 'cfr',
+      '-c:a', 'aac', '-ar', '44100', '-ac', '2',
+      '-t', String(slice.durationSec),
+      outPath,
+    );
     await runFfmpegCancellable(args, signal, (c) => { const h = this.activeExports.get(jobId); if (h) h.child = c; });
   }
 
@@ -541,23 +679,82 @@ export class ExportManager {
     outPath: string,
     signal: AbortSignal,
     jobId: string,
+    fx?: {
+      colorGrade?: ColorGrade;
+      denoise?: boolean;
+      overlayPngPath?: string | null;
+      voiceoverPath?: string | null;
+      sfxPath?: string | null;
+      encoder: 'h264_videotoolbox' | 'libx264';
+    },
   ): Promise<void> {
     const aSlice = resolveSourceSlice({ filePath: arollPath, inMs: arollInMs, outMs: arollInMs + durMs, baseOffsetMs: 0 });
     const bSlice = resolveSourceSlice({ filePath: brollPath, inMs: brollInMs, outMs: brollInMs + durMs, baseOffsetMs: 0 });
     const aInfo = await probeVideo(arollPath);
-    const vf = this.buildVideoFramingFilter(brollCropMode, brollAsset, targetW, targetH, '[1:v]', '[v]');
     const args: string[] = [
       '-y',
       '-ss', String(aSlice.seekStartSec), '-t', String(aSlice.durationSec), '-i', aSlice.filePath,
       '-ss', String(bSlice.seekStartSec), '-t', String(bSlice.durationSec), '-i', bSlice.filePath,
     ];
-    if (!aInfo.hasAudio || muteAudio) {
-      args.push('-f', 'lavfi', '-t', String(aSlice.durationSec), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
-      args.push('-filter_complex', vf, '-map', '[v]', '-map', '2:a');
-    } else {
-      args.push('-filter_complex', vf, '-map', '[v]', '-map', '0:a');
+    let nextInputIdx = 2;
+    const filters: string[] = [];
+
+    const baseLabel = fx?.overlayPngPath ? '[vbase]' : '[v]';
+    filters.push(this.buildVideoFramingFilter(brollCropMode, brollAsset, targetW, targetH, '[1:v]', baseLabel, fx?.colorGrade));
+
+    if (fx?.overlayPngPath && fs.existsSync(fx.overlayPngPath)) {
+      const ovIdx = nextInputIdx++;
+      args.push('-loop', '1', '-framerate', '30', '-t', String(aSlice.durationSec), '-i', fx.overlayPngPath);
+      const fadeOutSt = Math.max(0.4, Number((aSlice.durationSec - 0.35).toFixed(2)));
+      filters.push(
+        `[${ovIdx}:v]format=rgba,fade=t=in:st=0.05:d=0.30:alpha=1,fade=t=out:st=${fadeOutSt}:d=0.28:alpha=1[ovg]`,
+        `[vbase][ovg]overlay=0:0:shortest=1,format=yuv420p[v]`,
+      );
     }
-    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-r', '30', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ar', '44100', '-ac', '2', '-shortest', outPath);
+
+    let baseAudioLabel = '';
+    if (!aInfo.hasAudio || muteAudio) {
+      const nullIdx = nextInputIdx++;
+      args.push('-f', 'lavfi', '-t', String(aSlice.durationSec), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
+      filters.push(`[${nullIdx}:a]anull[abase]`);
+      baseAudioLabel = '[abase]';
+    } else {
+      const denoiseChain = fx?.denoise ? 'highpass=f=85,afftdn=nf=-22,' : '';
+      const ambGain = fx?.voiceoverPath ? 'volume=0.24' : 'volume=1.0';
+      filters.push(`[0:a]${denoiseChain}${ambGain},aresample=44100,aformat=channel_layouts=stereo[abase]`);
+      baseAudioLabel = '[abase]';
+    }
+
+    const mixInputs: string[] = [baseAudioLabel];
+    if (fx?.voiceoverPath && fs.existsSync(fx.voiceoverPath)) {
+      const voIdx = nextInputIdx++;
+      args.push('-i', fx.voiceoverPath);
+      filters.push(`[${voIdx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.0[voa]`);
+      mixInputs.push('[voa]');
+    }
+    if (fx?.sfxPath && fs.existsSync(fx.sfxPath)) {
+      const sfxIdx = nextInputIdx++;
+      args.push('-i', fx.sfxPath);
+      filters.push(`[${sfxIdx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.30[sfxa]`);
+      mixInputs.push('[sfxa]');
+    }
+
+    let finalAudioMap = baseAudioLabel;
+    if (mixInputs.length > 1) {
+      filters.push(`${mixInputs.join('')}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=1:normalize=0,alimiter=limit=0.95[amix_out]`);
+      finalAudioMap = '[amix_out]';
+    }
+
+    args.push(
+      '-filter_complex', filters.join(';'),
+      '-map', '[v]',
+      '-map', finalAudioMap,
+      ...buildVideoCodecArgs(fx?.encoder ?? 'libx264', '20'),
+      '-r', '30', '-vsync', 'cfr',
+      '-c:a', 'aac', '-ar', '44100', '-ac', '2',
+      '-t', String(aSlice.durationSec),
+      outPath,
+    );
     await runFfmpegCancellable(args, signal, (c) => { const h = this.activeExports.get(jobId); if (h) h.child = c; });
   }
 }

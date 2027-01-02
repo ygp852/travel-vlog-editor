@@ -189,8 +189,15 @@ function buildFallbackScriptFromAssets(
       muteVideoOnly: false,
       originalText: a.transcriptText || '',
       editedText: a.transcriptText || '',
+      narrationText: '',
+      voiceoverRelPath: null,
+      voiceoverSource: 'none' as const,
       fancyTitle: null,
+      graphicCard: idx === 0
+        ? { kind: 'opening_slate' as const, title: a.visualSummary || '旅途纪实', subtitle: '现场纪实 · 原声收录', badge: 'CHAPTER 01' }
+        : null,
       spotlights: [],
+      sfxCue: idx > 0 ? ('whoosh' as const) : ('none' as const),
       cropMode: 'face_center',
       brollOverlays,
       alternatives: alts,
@@ -207,6 +214,11 @@ function buildFallbackScriptFromAssets(
     directorNote: `已结合本专辑 ${usable.length} 条有效素材与你的口述要求「${opts.instruction.slice(0, 40)}」，按叙事节奏编排 ${clips.length} 段核心分镜并附上同场景备选镜头。`,
     targetDurationSec: targetSec,
     aspectRatio: opts.aspectRatio,
+    stylePreset: 'documentary',
+    colorGrade: 'documentary_natural',
+    transitionStyle: 'dissolve',
+    denoiseEnabled: true,
+    narratorVoice: 'Ethan',
     musicMode: opts.musicMode,
     musicTrackId: BUILTIN_TRACKS[0]!.id,
     musicReason: opts.musicMode === 'clean' ? '已切净音留空，导出后可直接套微信视频号热门歌' : '温暖轻快节奏贴合旅途故事感',
@@ -312,19 +324,129 @@ async function resolveSpotlightCoordinates(
   return out;
 }
 
-const CAPABILITY_BOUNDARY_RULES = `【诚实边界与真实可控能力——严禁忽悠用户！】
-你只能通过返回 JSON 字段控制以下 7 项真实渲染能力：
-1. 选镜头排序（clips）、裁切入出点（sourceInMs/sourceOutMs）、删减句子（editedText/keepRanges）
+const CAPABILITY_BOUNDARY_RULES = `【B 站优质博主制片审美基准 & 真实可控能力——严禁忽悠用户！】
+默认审美基准参考 B 站顶级人文旅行纪实博主「蕾儿乔什看世界」：
+- 节奏沉稳克制、逻辑连贯、画面留呼吸感、拒绝低幼花哨大黄条；
+- 第一人称真诚娓娓道来的文学感旁白（像老朋友坐对面讲旅途见闻与触动，绝不写营销号口水话）；
+- 如用户明确指定其他风格（轻松科普/电影大片/快节奏卡点/综艺），完全顺应用户的风格描述灵活切换！
+
+你通过返回 JSON 字段可以真实控制以下 10 项专业制片能力：
+1. 精准选镜与高潮动作点裁切（结合每条素材的 visualTimeline 多帧时间段，把 sourceInMs/sourceOutMs 切到最稳、最有动作亮点的区间）
 2. 上层盖空镜（brollOverlays）
-3. 横竖屏切换（aspectRatio: 9:16 或 16:9）、构图（cropMode: face_center 或 blur_fit）
-4. 底部字幕开关（subtitleEnabled）与改字（editedText）
-5. 醒目花字/标题贴纸（每个 clip 可选设置 fancyTitle: {"text":"10字内醒目花字","style":"banner_yellow|location_pill|cinematic_top"}）
-6. 画面目标指示标签/指认动物或人物（每个 clip 可选设置 spotlights: [{"label":"野生麋鹿","targetQuery":"麋鹿","x":0.5,"y":0.45,"locatedByVision":false}]；后台视觉模型会自动看画面精确定位坐标并画指示圆点+箭头）
-7. 切换「可用配乐曲库」里真实存在的曲目（musicTrackId），或切换为净音留空（musicMode: "clean"）
+3. 横竖屏（aspectRatio: 9:16|16:9）、构图（cropMode: face_center|blur_fit）
+4. 电影级调色滤镜（colorGrade: documentary_natural 纪实通透 | warm_savanna 草原暖金 | cinematic_teal 电影青橙 | fresh_film 清新胶片 | none）
+5. 丝滑镜头转场（transitionStyle: dissolve 柔和叠化 | fade_black 黑场呼吸 | cut 硬切）与轻音效（clip.sfxCue: whoosh 扫风 | chime 信息卡轻响 | shutter 快门 | none）
+6. 第一人称旁白解说稿（clip.narrationText：为没有现场口播或需要讲故事的镜头写出有画面感、真诚克制的中文旁白，用户可一键 AI 配音或真人录制；若保留现场原声则留空）
+7. 户外风噪降噪（denoiseEnabled: true|false）与配音音色（narratorVoice: Ethan 沉稳纪实男声 | Cherry 温润故事女声 | Serena 柔和知性女声 | Chelsie 轻快女声）
+8. 高级矢量图形包装（clip.graphicCard，优先使用它而非旧版 fancyTitle！）：
+   - opening_slate：电影感开场片头卡（title主标题 + subtitle副标题 + badge章节标，如 "盐城 · 荒野重逢" / "江苏黄海湿地的野生麋鹿" / "FIELD NOTES · 01"）
+   - doc_card：B 站风极简深色磨砂科普信息卡（title + subtitle简短知识点 + badge角标）
+   - location_bar：顶部极简细线地点时间条（title如 "江苏 · 盐城大丰麋鹿保护区" + badge如 "DAY 01"）
+   - variety_pop：仅当用户明确要“活泼/综艺/醒目花字”时使用
+9. 画面目标折线指示标注（clip.spotlights: [{"label":"野生麋鹿 · 国家一级保护","targetQuery":"麋鹿","x":0.5,"y":0.45,"locatedByVision":false}]；后台视觉模型会自动看对应时间段关键帧精确定位坐标并绘制电影感折线引出标签）
+10. 切换「可用配乐曲库」里真实存在的曲目（musicTrackId），或切换净音留空（musicMode: "clean"）
 
 【绝对禁止嘴炮规则】：
-- 如果用户点名了版权歌手、热门流行歌或电影原声（如周杰伦、狮子王等），且「可用配乐曲库」里没有同名文件：绝对禁止假装“已匹配某某风格音乐”去敷衍用户！必须把 musicMode 设为 "clean"（净音留空），并在 directorNote 开头老实说明：「本地曲库没有该版权原曲，已为你切为净音留空；导出发视频号时可直接搜索原曲配乐，或点下方「搜免费曲库 → 上传本地音乐」导入你自己的 MP3。」
-- 如果用户要求了当前引擎不支持的特效（如电影LUT调色、慢动作变速、美颜磨皮、逐帧动态跟踪贴纸），必须在 directorNote 里直接老实说明该项暂不支持，绝不假装已经完成。`;
+- 如果用户点名了版权歌手、热门流行歌或电影原声（如周杰伦、狮子王等），且「可用配乐曲库」里没有同名文件：绝对禁止假装“已匹配某某风格音乐”去敷衍用户！必须把 musicMode 设为 "clean"（净音留空），并在 directorNote 开头老实说明：「本地曲库没有该版权原曲，已为你切为净音留空；导出后在剪映或微信视频号可直接搜原曲配乐，或点「搜免费曲库 → 上传本地音乐」导入你自己的 MP3。」
+- 如果用户要求了当前引擎不支持的特效（如慢动作变速、美颜磨皮、逐帧动态贴纸跟踪），必须在 directorNote 里直接老实说明该项暂不支持，绝不假装已经完成。`;
+
+function buildDenseAssetCatalog(db: StudioDatabase, usable: MediaAssetRecord[]) {
+  return usable.map((a) => {
+    const visuals = db.listVisualSegments(a.id);
+    return {
+      assetId: a.id,
+      filename: a.filename,
+      deviceHint: a.deviceHint,
+      durationMs: a.durationMs,
+      transcript: a.transcriptText,
+      visualSummary: a.visualSummary,
+      sceneType: a.sceneType,
+      visualTimeline: visuals.map((v) => ({
+        startSec: Number((v.startMs / 1000).toFixed(1)),
+        endSec: Number((v.endMs / 1000).toFixed(1)),
+        description: v.description,
+        subject: v.subject,
+        tier: v.aestheticTier,
+      })),
+    };
+  });
+}
+
+export interface DirectorChatMessage {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface DirectorChatResponse {
+  action: 'ask' | 'execute';
+  reply: string;
+  quickReplies: string[];
+  proposedBrief?: string;
+}
+
+/**
+ * Multi-turn conversational AI Producer (R07-01):
+ * Asks 1-2 smart clarifying questions when the user's creative direction is open-ended,
+ * instead of blindly cutting a generic draft. Returns 'execute' as soon as intent is aligned.
+ */
+export async function chatWithDirector(
+  db: StudioDatabase,
+  albumId: string,
+  messages: DirectorChatMessage[],
+  hasExistingDraft: boolean,
+  secrets: StoredSecrets,
+): Promise<DirectorChatResponse> {
+  const assets = db.listMediaAssets(albumId);
+  const usable = assets.filter((a) => a.indexStatus === 'done' && (a.qualityFlag === 'ok' || a.rescuedByUser));
+  const catalog = buildDenseAssetCatalog(db, usable);
+  const userTurns = messages.filter((m) => m.role === 'user').length;
+  const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.text ?? '';
+
+  // If user already explicitly confirmed or gave a concrete revision on an existing draft, execute immediately
+  if (
+    /开始剪|直接剪|就按这个|确认开剪|照这个做|生成吧|开干|帮我改成|把第|删掉|去掉|加一个|换成|切净音|关掉字幕|标出来|指出来/.test(lastUserMsg) ||
+    userTurns >= 3
+  ) {
+    return {
+      action: 'execute',
+      reply: '明白，思路完全对齐了！我这就按你的要求生成/更新高质感分镜方案…',
+      quickReplies: [],
+    };
+  }
+
+  const systemPrompt = `你是 B 站百万粉人文旅行纪录片制片导演（深谙「蕾儿乔什看世界」等高质感长/短视频叙事，也能驾驭用户口述的任何多变风格）。
+你正在和创作者进行剪辑前的创意对齐对话。
+规则：
+1. 先结合【专辑密集素材场记】观察真实画面与录音情况（比如发现原片几乎没有口播、全是野生动物空镜时，主动指出这一点！）。
+2. 如果创作者还没说清关键取舍（例如：是否需要你帮写第一人称故事旁白并配音？想要「蕾儿乔什式沉稳人文纪实」还是「轻快科普/大片感」？想重点突出哪一段情绪或知识点？），就返回 action="ask"，用大白话、像好朋友聊天一样提 1–2 个最关键的追问，并给出 3 个可直接点击回复的快捷选项（quickReplies）。
+3. 如果创作者已经明确说清了风格、叙事重点或明确指令直接剪辑（或在已有草稿上提具体修改），则返回 action="execute"。
+4. 严禁嘴炮承诺做不到的特效或盗版歌曲；如果用户提到周杰伦/狮子王等版权歌，直接如实建议净音导出后在剪映/视频号配原曲。
+严格输出合法 JSON：
+{"action":"ask|execute","reply":"给用户看的话（诚实、具体、像真人制片搭档）","quickReplies":["选项1","选项2","选项3"],"proposedBrief":"一句话企划摘要（可选）"}`;
+
+  const userPrompt = `当前是否已有草稿：${hasExistingDraft ? '是（改稿阶段）' : '否（首次创作）'}
+专辑密集素材场记（共 ${usable.length} 条）：${JSON.stringify(catalog)}
+对话历史：${JSON.stringify(messages)}`;
+
+  try {
+    const raw = await callDirectorLlmJson(systemPrompt, userPrompt, secrets);
+    const match = raw.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(match ? match[0] : '{}') as Partial<DirectorChatResponse>;
+    const action = parsed.action === 'ask' ? 'ask' : 'execute';
+    return {
+      action,
+      reply: String(parsed.reply || (action === 'ask' ? '你这次更想偏纪实旁白讲故事，还是轻快画面氛围？' : '思路已对齐，马上为你编排！')),
+      quickReplies: Array.isArray(parsed.quickReplies) ? parsed.quickReplies.map(String).slice(0, 4) : [],
+      proposedBrief: parsed.proposedBrief ? String(parsed.proposedBrief) : undefined,
+    };
+  } catch {
+    return {
+      action: 'execute',
+      reply: '明白，我这就结合你素材的每一段画面为你生成分镜初稿…',
+      quickReplies: [],
+    };
+  }
+}
 
 export async function generateInitialScript(
   db: StudioDatabase,
@@ -347,22 +469,19 @@ export async function generateInitialScript(
 
   const availableTracks = opts.dataDir ? listAllMusicTracks(opts.dataDir) : BUILTIN_TRACKS;
   const prefs = db.getPreferences();
-  const catalog = usable.map((a) => ({
-    assetId: a.id,
-    filename: a.filename,
-    deviceHint: a.deviceHint,
-    durationMs: a.durationMs,
-    transcript: a.transcriptText,
-    visualSummary: a.visualSummary,
-    sceneType: a.sceneType,
-  }));
+  const catalog = buildDenseAssetCatalog(db, usable);
 
-  const systemPrompt = `你是旅拍视频 AI 导演。基于素材场记库输出严格合法的 JSON 分镜剧本，必须只引用库里存在的 assetId，且 musicTrackId 必须严格从可用配乐曲库的 id 中选择。
+  const systemPrompt = `你是 B 站高级旅拍/人文纪录片 AI 制片导演。基于密集多帧素材场记库输出严格合法的 JSON 分镜剧本，必须只引用库里存在的 assetId，且 musicTrackId 必须严格从可用配乐曲库的 id 中选择。
 ${CAPABILITY_BOUNDARY_RULES}
 JSON 结构：{
-  "directorNote": "2-3句大白话剪辑思路（诚实汇报实际做了什么、哪些不支持）",
+  "directorNote": "2-3句大白话制片说明（诚实汇报实际做了什么、调色/转场/旁白思路，以及哪些不支持）",
   "targetDurationSec": 数值,
   "aspectRatio": "${opts.aspectRatio}",
+  "stylePreset": "documentary|cinematic_vlog|lively_edu|custom",
+  "colorGrade": "documentary_natural|warm_savanna|cinematic_teal|fresh_film|none",
+  "transitionStyle": "dissolve|fade_black|cut",
+  "denoiseEnabled": true,
+  "narratorVoice": "Ethan|Cherry|Serena|Chelsie",
   "musicMode": "${opts.musicMode}",
   "musicTrackId": "${availableTracks.map((t) => t.id).join('|')} 之一",
   "musicReason": "配乐理由",
@@ -375,12 +494,15 @@ JSON 结构：{
     "assetId": "素材ID",
     "title": "简短标题",
     "deviceHint": "dji|phone|mixed",
-    "sourceInMs": 0,
-    "sourceOutMs": 整数毫秒,
+    "sourceInMs": 精确动作起点的整数毫秒,
+    "sourceOutMs": 精确动作终点的整数毫秒,
     "originalText": "原口播",
-    "editedText": "口播字幕",
+    "editedText": "字幕文本（如有旁白则与 narrationText 一致）",
+    "narrationText": "如原片缺口播且需要讲故事，写1-2句真诚克制、像「蕾儿乔什看世界」那样娓娓道来的第一人称旁白；否则留空字符串",
+    "graphicCard": {"kind":"opening_slate|doc_card|location_bar|variety_pop","title":"精炼主标题","subtitle":"简短副标题或知识点","badge":"如 DAY 01 · 江苏盐城"} 或 null,
     "fancyTitle": null,
     "spotlights": [],
+    "sfxCue": "none|whoosh|chime|shutter",
     "cropMode": "face_center|blur_fit",
     "brollOverlays": [{"overlayId":"ov-1","assetId":"空镜ID","assetLabel":"画面说明","offsetMs":0,"durationMs":3000,"sourceInMs":0,"sourceOutMs":3000,"cropMode":"face_center"}],
     "alternatives": [{"assetId":"备选ID","label":"备选说明","sourceInMs":0,"sourceOutMs":3000,"sceneType":"场景"}]
@@ -450,18 +572,19 @@ export async function reviseScriptWithInstruction(
   const assetMap = new Map(usable.map((u) => [u.id, u]));
   const availableTracks = dataDir ? listAllMusicTracks(dataDir) : BUILTIN_TRACKS;
 
-  const systemPrompt = `你是旅拍视频 AI 导演。根据用户语音改稿指令，对现有剧本 JSON 进行精准增量修改，保持未改段落原有的 clipId、originClipId、initialDurationMs 与 manuallyEdited 字段不变。
+  const systemPrompt = `你是 B 站高级旅拍/人文纪录片 AI 制片导演。根据用户语音改稿指令，对现有剧本 JSON 进行精准增量修改，保持未改段落原有的 clipId、originClipId、initialDurationMs、voiceoverRelPath 与 manuallyEdited 字段不变。
 ${CAPABILITY_BOUNDARY_RULES}
 改稿细则：
-1. 若用户要求加花字/大标题/地点标签：请直接给对应 clip 填上 fancyTitle: {"text":"简短醒目中文","style":"banner_yellow|location_pill|cinematic_top"}；若要求去掉花字则设为 null。
-2. 若用户要求“把画面里的动物/麋鹿/水牛/建筑/人物指出来或标出来”：请给包含该画面的 clip 填上 spotlights: [{"label":"野生麋鹿","targetQuery":"麋鹿","x":0.5,"y":0.45,"locatedByVision":false}]（后台视觉模型会自动精确定位真实像素坐标）。
-3. 若用户点名具体版权原曲（如周杰伦、狮子王等）且「可用配乐曲库」中没有该曲：严禁假装换了“某某风格音乐”！必须将 musicMode 设为 "clean" 并在 directorNote 中如实告知。
-4. 若用户要求从现有曲库换风格（且未点名不存在的版权曲）：必须把 musicMode 设为 "builtin" 且将 musicTrackId 改为「可用配乐曲库」中的真实 id。
-5. 只返回修改后的完整合法 JSON。`;
+1. 若用户要求加片头/科普卡/花字/地点条：优先使用高级矢量 graphicCard: {"kind":"opening_slate|doc_card|location_bar|variety_pop","title":"主标题","subtitle":"副标题或知识点","badge":"角标"}（默认人文纪实用 doc_card/opening_slate/location_bar，要综艺活泼才用 variety_pop）；不要塞廉价旧样式！
+2. 若用户要求写/改旁白解说：更新对应 clip 的 narrationText 与 editedText（如改了 narrationText 请将 voiceoverSource 置为 "none" 并清空 voiceoverRelPath 以便重新配音）。
+3. 若用户要求调色（暖金/青橙/纪录片/清新）或改转场（叠化/黑场/硬切）或开关降噪：直接修改 colorGrade / transitionStyle / denoiseEnabled / sfxCue。
+4. 若用户要求“把画面里的动物/麋鹿/水牛/建筑/人物指出来或标出来”：给对应 clip 填上 spotlights: [{"label":"野生麋鹿 · 国家一级保护","targetQuery":"麋鹿","x":0.5,"y":0.45,"locatedByVision":false}]。
+5. 若用户点名具体版权原曲（如周杰伦、狮子王等）且「可用配乐曲库」中没有该曲：严禁假装换了“某某风格音乐”！必须将 musicMode 设为 "clean" 并在 directorNote 中如实告知。
+6. 只返回修改后的完整合法 JSON。`;
   const userPrompt = `修改指令：${instruction}
 可用配乐曲库（musicTrackId 必须严格从此列表选择）：${JSON.stringify(availableTracks.map((t) => ({ id: t.id, title: t.title, mood: t.mood, bpm: t.bpm })))}
 当前剧本：${JSON.stringify(current)}
-专辑可用素材：${JSON.stringify(usable.map((u) => ({ assetId: u.id, filename: u.filename, durationMs: u.durationMs, visualSummary: u.visualSummary, transcript: u.transcriptText })))}`;
+专辑密集多帧素材场记：${JSON.stringify(buildDenseAssetCatalog(db, usable))}`;
 
   const rawText = await callDirectorLlmJson(systemPrompt, userPrompt, secrets);
   let candidate: ScriptContent | null = null;

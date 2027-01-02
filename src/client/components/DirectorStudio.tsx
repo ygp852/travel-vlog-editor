@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Loader2, Mic, Music, Pause, Play, RefreshCw, Search, Send, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { Keyboard, Loader2, Mic, Music, Pause, Play, RefreshCw, Search, Send, Sparkles, Square, Volume2, VolumeX } from 'lucide-react';
 import type {
   AspectRatio,
   CleanPace,
+  ColorGrade,
   DiffSummary,
   MediaAssetRecord,
   MusicMode,
   MusicTrack,
+  NarratorVoice,
   ScriptClip,
   ScriptContent,
+  TransitionStyle,
 } from '../../shared/schema';
 import { api, type AlbumDetail, type DraftDetail } from '../api';
 import { MusicLibraryModal } from './MusicLibraryModal';
@@ -81,6 +84,35 @@ function formatSec(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
+const COLOR_GRADE_CSS: Record<ColorGrade, string> = {
+  none: 'none',
+  documentary_natural: 'contrast(1.06) saturate(1.08) brightness(1.01)',
+  warm_savanna: 'contrast(1.08) saturate(1.14) sepia(0.14) brightness(1.02)',
+  cinematic_teal: 'contrast(1.12) saturate(1.10) hue-rotate(-5deg)',
+  fresh_film: 'contrast(1.03) saturate(1.06) brightness(1.04)',
+};
+
+const COLOR_GRADE_LABELS: Array<{ id: ColorGrade; label: string }> = [
+  { id: 'documentary_natural', label: '纪实通透' },
+  { id: 'warm_savanna', label: '草原暖金' },
+  { id: 'cinematic_teal', label: '电影青橙' },
+  { id: 'fresh_film', label: '清新胶片' },
+  { id: 'none', label: '原片色彩' },
+];
+
+const TRANSITION_LABELS: Array<{ id: TransitionStyle; label: string }> = [
+  { id: 'dissolve', label: '柔和叠化' },
+  { id: 'fade_black', label: '黑场呼吸' },
+  { id: 'cut', label: '干脆硬切' },
+];
+
+const NARRATOR_VOICE_LABELS: Array<{ id: NarratorVoice; label: string }> = [
+  { id: 'Ethan', label: 'Ethan·沉稳男声' },
+  { id: 'Serena', label: 'Serena·知性女声' },
+  { id: 'Cherry', label: 'Cherry·温暖女声' },
+  { id: 'Chelsie', label: 'Chelsie·叙事女声' },
+];
+
 interface TimelineSlice {
   clipIdx: number;
   rangeIdx: number;
@@ -117,7 +149,15 @@ export const DirectorStudio: React.FC<Props> = ({
   const [musicLibOpen, setMusicLibOpen] = useState(false);
   const [placingSpotlightIdx, setPlacingSpotlightIdx] = useState<{ clipIdx: number; spotIdx: number } | null>(null);
   const [editingClipId, setEditingClipId] = useState<string | null>(null);
+  const [editingNarrationClipId, setEditingNarrationClipId] = useState<string | null>(null);
+  const [ttsBusyClipId, setTtsBusyClipId] = useState<string | null>(null);
+  const [ttsAllBusy, setTtsAllBusy] = useState(false);
+  const [recordingClipId, setRecordingClipId] = useState<string | null>(null);
+  const [uploadVoTargetClipId, setUploadVoTargetClipId] = useState<string | null>(null);
   const [chatItems, setChatItems] = useState<ChatItem[]>([]);
+  const [dialogHistory, setDialogHistory] = useState<Array<{ role: 'user' | 'assistant'; text: string }>>([]);
+  const [pendingQuickReplies, setPendingQuickReplies] = useState<string[]>([]);
+  const [proposedBrief, setProposedBrief] = useState<string>('');
   const [pendingConflict, setPendingConflict] = useState<{
     instruction: string;
     diff: DiffSummary;
@@ -128,6 +168,10 @@ export const DirectorStudio: React.FC<Props> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const blurBgRef = useRef<HTMLVideoElement | null>(null);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
+  const voRef = useRef<HTMLAudioElement | null>(null);
+  const voFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<BlobPart[]>([]);
   const pendingSeekSecRef = useRef<number | null>(null);
   const isPlayingRef = useRef(false);
   const isSecureVoiceContext = typeof window !== 'undefined' && Boolean(window.isSecureContext);
@@ -205,6 +249,7 @@ export const DirectorStudio: React.FC<Props> = ({
       isPlayingRef.current = false;
       videoRef.current?.pause();
       bgmRef.current?.pause();
+      voRef.current?.pause();
     }
   }, [draftDetail?.draft.id, draftDetail?.version.versionNo]);
 
@@ -250,34 +295,87 @@ export const DirectorStudio: React.FC<Props> = ({
     rec.start();
   };
 
-  const handleSubmitInstruction = async (e?: React.FormEvent) => {
+  const executeDirectorCut = async (finalInstruction: string) => {
+    const cleanText = finalInstruction.trim();
+    if (!cleanText) return;
+    setPendingQuickReplies([]);
+    setProposedBrief('');
+    setDialogHistory([]);
+    if (!draftDetail) {
+      const res = await api.generateDraft(albumDetail.album.id, {
+        instruction: cleanText,
+        tier,
+        aspectRatio: aspect,
+        musicMode,
+        cleanPace,
+      });
+      setInstruction('');
+      await onDraftChanged(res.draft.id);
+      onToast('AI 导演初稿已生成（含解说文案、矢量包装与调色）');
+    } else {
+      const res = await api.reviseDraft(draftDetail.draft.id, { instruction: cleanText });
+      setInstruction('');
+      if (res.status === 'requires_confirmation' && res.diff && res.candidate) {
+        setPendingConflict({ instruction: cleanText, diff: res.diff, candidate: res.candidate });
+        onToast('检测到会改动你手工微调的片段，请确认是否应用');
+      } else {
+        await onDraftChanged(draftDetail.draft.id);
+        onToast('已按指令刷新剧本与包装');
+      }
+    }
+  };
+
+  const handleSubmitInstruction = async (e?: React.FormEvent, overrideText?: string, skipClarify = false) => {
     e?.preventDefault();
-    const text = instruction.trim();
+    const text = (overrideText ?? instruction).trim();
     if (!text) return;
     setBusy(true);
     try {
-      if (!draftDetail) {
-        const res = await api.generateDraft(albumDetail.album.id, {
-          instruction: text,
-          tier,
-          aspectRatio: aspect,
-          musicMode,
-          cleanPace,
-        });
-        setInstruction('');
-        await onDraftChanged(res.draft.id);
-        onToast('AI 导演初稿已生成');
-      } else {
-        const res = await api.reviseDraft(draftDetail.draft.id, { instruction: text });
-        setInstruction('');
-        if (res.status === 'requires_confirmation' && res.diff && res.candidate) {
-          setPendingConflict({ instruction: text, diff: res.diff, candidate: res.candidate });
-          onToast('检测到会改动你手工微调的片段，请确认是否应用');
-        } else {
-          await onDraftChanged(draftDetail.draft.id);
-          onToast('已按语音指令刷新剧本');
-        }
+      if (skipClarify) {
+        await executeDirectorCut(text);
+        return;
       }
+
+      const nextHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [
+        ...dialogHistory,
+        { role: 'user', text },
+      ];
+      setChatItems((prev) => [
+        ...prev,
+        { id: `u-${Date.now()}`, role: 'user', meta: '我的想法', text },
+      ]);
+      setInstruction('');
+      setDialogHistory(nextHistory);
+
+      const chatRes = await api.directorChat(albumDetail.album.id, {
+        messages: nextHistory,
+        hasExistingDraft: Boolean(draftDetail),
+      });
+
+      if (chatRes.action === 'ask') {
+        const updatedHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [
+          ...nextHistory,
+          { role: 'assistant', text: chatRes.reply },
+        ];
+        setDialogHistory(updatedHistory);
+        setChatItems((prev) => [
+          ...prev,
+          { id: `a-${Date.now()}`, role: 'ai', meta: 'AI 制片导演 · 先对齐风格', text: chatRes.reply },
+        ]);
+        setPendingQuickReplies(chatRes.quickReplies ?? []);
+        setProposedBrief(chatRes.proposedBrief || nextHistory.filter((m) => m.role === 'user').map((m) => m.text).join('；'));
+        return;
+      }
+
+      if (chatRes.reply) {
+        setChatItems((prev) => [
+          ...prev,
+          { id: `a-${Date.now()}`, role: 'ai', meta: 'AI 制片导演 · 开始执行', text: chatRes.reply },
+        ]);
+      }
+      const combinedBrief = chatRes.proposedBrief
+        || nextHistory.filter((m) => m.role === 'user').map((m) => m.text).join('；');
+      await executeDirectorCut(combinedBrief);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '导演处理失败');
     } finally {
@@ -420,10 +518,133 @@ export const DirectorStudio: React.FC<Props> = ({
     await persistScriptMutation(next, `微调出点 ${deltaMs > 0 ? '+' : ''}${deltaMs / 1000}s`);
   };
 
-  const handleToggleGlobal = async (patch: Partial<Pick<ScriptContent, 'aspectRatio' | 'musicMode' | 'subtitleEnabled' | 'musicTrackId'>>) => {
+  const handleToggleGlobal = async (
+    patch: Partial<
+      Pick<
+        ScriptContent,
+        'aspectRatio' | 'musicMode' | 'subtitleEnabled' | 'musicTrackId' | 'colorGrade' | 'transitionStyle' | 'denoiseEnabled' | 'narratorVoice'
+      >
+    >,
+  ) => {
     if (!script) return;
     const next: ScriptContent = { ...script, ...patch };
     await persistScriptMutation(next, '更新全局成片设置');
+  };
+
+  const handleGenerateClipTts = async (clip: ScriptClip) => {
+    if (!draftDetail || !script) return;
+    const textToSpeak = (clip.narrationText || clip.editedText || '').trim();
+    if (!textToSpeak) {
+      onToast('这一段还没有旁白文案，请先点「写旁白」填一句解说');
+      return;
+    }
+    setTtsBusyClipId(clip.clipId);
+    try {
+      await api.generateClipTts(draftDetail.draft.id, clip.clipId, {
+        text: textToSpeak,
+        voice: script.narratorVoice || 'Ethan',
+      });
+      await onDraftChanged(draftDetail.draft.id);
+      onToast('AI 旁白已生成并挂入该镜头');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'AI 配旁白失败');
+    } finally {
+      setTtsBusyClipId(null);
+    }
+  };
+
+  const handleGenerateAllTts = async () => {
+    if (!draftDetail || !script) return;
+    setTtsAllBusy(true);
+    try {
+      const res = await api.generateAllTts(draftDetail.draft.id, {
+        voice: script.narratorVoice || 'Ethan',
+      });
+      await onDraftChanged(draftDetail.draft.id);
+      onToast(`已为 ${res.count} 段镜头生成 AI 纪录片旁白`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '批量配旁白失败');
+    } finally {
+      setTtsAllBusy(false);
+    }
+  };
+
+  const handleToggleRecordClipVo = async (clip: ScriptClip) => {
+    if (!draftDetail) return;
+    // Stop active recording if clicking the same clip
+    if (recordingClipId === clip.clipId && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      return;
+    }
+
+    // Non-HTTPS LAN mobile browser or missing MediaRecorder: use native file/audio capture
+    const canLiveRecord =
+      typeof window !== 'undefined' &&
+      Boolean(window.isSecureContext) &&
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.mediaDevices?.getUserMedia) &&
+      typeof MediaRecorder !== 'undefined';
+
+    if (!canLiveRecord) {
+      setUploadVoTargetClipId(clip.clipId);
+      setTimeout(() => voFileInputRef.current?.click(), 10);
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      recordChunksRef.current = [];
+      const mr = new MediaRecorder(stream);
+      mediaRecorderRef.current = mr;
+      setRecordingClipId(clip.clipId);
+      onToast('开始录音，念完这句再点一次「停录」即可自动降噪保存');
+
+      mr.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+      };
+      mr.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        mediaRecorderRef.current = null;
+        setRecordingClipId(null);
+        const blob = new Blob(recordChunksRef.current, { type: mr.mimeType || 'audio/webm' });
+        if (blob.size < 200) {
+          onToast('录音时间太短，未保存');
+          return;
+        }
+        setTtsBusyClipId(clip.clipId);
+        try {
+          await api.uploadClipVoiceover(draftDetail.draft.id, clip.clipId, blob, 'voiceover.webm');
+          await onDraftChanged(draftDetail.draft.id);
+          onToast('真人旁白已自动降噪响度对齐并挂入该镜头');
+        } catch (err) {
+          onToast(err instanceof Error ? err.message : '保存录音失败');
+        } finally {
+          setTtsBusyClipId(null);
+        }
+      };
+      mr.start();
+    } catch {
+      setUploadVoTargetClipId(clip.clipId);
+      setTimeout(() => voFileInputRef.current?.click(), 10);
+    }
+  };
+
+  const handleVoiceoverFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !draftDetail || !uploadVoTargetClipId) return;
+    const targetId = uploadVoTargetClipId;
+    setUploadVoTargetClipId(null);
+    setTtsBusyClipId(targetId);
+    try {
+      await api.uploadClipVoiceover(draftDetail.draft.id, targetId, file, file.name || 'voiceover.m4a');
+      await onDraftChanged(draftDetail.draft.id);
+      onToast('真人旁白已自动降噪响度对齐并挂入该镜头');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '上传旁白失败');
+    } finally {
+      setTtsBusyClipId(null);
+    }
   };
 
   const handlePlaceSpotlightClick = async (e: React.MouseEvent<HTMLDivElement>) => {
@@ -454,7 +675,27 @@ export const DirectorStudio: React.FC<Props> = ({
   const curTrack = musicTracks.find((t) => t.id === script?.musicTrackId) ?? musicTracks[0];
   const effectiveMusicMode = script?.musicMode ?? musicMode;
   const bgmUrl = effectiveMusicMode === 'builtin' && curTrack ? `/media/music/${encodeURIComponent(curTrack.id)}` : null;
+  const activeVoUrl = activeClip?.voiceoverRelPath
+    ? `/media/voiceover/${albumDetail.album.id}/${encodeURIComponent(activeClip.voiceoverRelPath.split('/').pop() || '')}`
+    : null;
+  const activeColorFilter = COLOR_GRADE_CSS[script?.colorGrade ?? 'documentary_natural'] ?? 'none';
   const facePos = `${Math.round((displayAsset?.faceCenterX ?? 0.5) * 100)}% ${Math.round((displayAsset?.faceCenterY ?? 0.45) * 100)}%`;
+
+  // Keep preview voiceover synchronized with active clip playback
+  useEffect(() => {
+    const vo = voRef.current;
+    if (!vo) return;
+    if (!playing || !activeVoUrl) {
+      vo.pause();
+      return;
+    }
+    vo.volume = 1.0;
+    try {
+      const offsetInSlice = activeSlice ? Math.max(0, playheadSec - activeSlice.timelineStartSec) : 0;
+      vo.currentTime = offsetInSlice;
+    } catch { /* ignore */ }
+    void vo.play().catch(() => {});
+  }, [playing, activeVoUrl, safeSliceIdx]);
 
   // Seek video cleanly whenever active slice or proxyUrl changes
   useEffect(() => {
@@ -544,6 +785,7 @@ export const DirectorStudio: React.FC<Props> = ({
       videoRef.current?.pause();
       blurBgRef.current?.pause();
       bgmRef.current?.pause();
+      voRef.current?.pause();
       setPlayheadSec(totalDurSec);
       isPlayingRef.current = false;
       setPlaying(false);
@@ -574,13 +816,17 @@ export const DirectorStudio: React.FC<Props> = ({
           try { vid.currentTime = activeSlice.sourceStartSec; } catch { /* ignore */ }
         }
       }
-      vid.volume = effectiveMusicMode === 'builtin' ? 0.8 : 1.0;
+      vid.volume = activeVoUrl ? 0.22 : effectiveMusicMode === 'builtin' ? 0.78 : 1.0;
       isPlayingRef.current = true;
       setPlaying(true);
       void vid.play().catch(() => {});
       void blurBgRef.current?.play().catch(() => {});
+      if (voRef.current && activeVoUrl) {
+        voRef.current.volume = 1.0;
+        void voRef.current.play().catch(() => {});
+      }
       if (bgmRef.current && effectiveMusicMode === 'builtin' && bgmUrl) {
-        bgmRef.current.volume = 0.65;
+        bgmRef.current.volume = activeVoUrl ? 0.35 : 0.6;
         void bgmRef.current.play().catch(() => {
           onToast('当前手机内置浏览器不支持同时播两轨，请点「导出成片」后收听完整混音效果');
         });
@@ -589,6 +835,7 @@ export const DirectorStudio: React.FC<Props> = ({
       vid.pause();
       blurBgRef.current?.pause();
       bgmRef.current?.pause();
+      voRef.current?.pause();
       isPlayingRef.current = false;
       setPlaying(false);
     }
@@ -660,10 +907,32 @@ export const DirectorStudio: React.FC<Props> = ({
             </div>
           ))}
 
+          {!busy && (pendingQuickReplies.length > 0 || proposedBrief) && (
+            <div className="quick-reply-box">
+              {pendingQuickReplies.map((qr, i) => (
+                <button
+                  key={`${qr}-${i}`}
+                  type="button"
+                  className="quick-reply-pill"
+                  onClick={() => void handleSubmitInstruction(undefined, qr, false)}
+                >
+                  {qr}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="quick-reply-go"
+                onClick={() => void handleSubmitInstruction(undefined, proposedBrief || '按我们刚聊的方向开剪', true)}
+              >
+                直接按此开剪 →
+              </button>
+            </div>
+          )}
+
           {busy && (
             <div className="msg ai" style={{ display: 'flex', alignItems: 'center', gap: 8, border: '1px solid var(--border-strong)', background: 'var(--bg-surface)' }}>
               <Loader2 size={15} className="spin" style={{ color: 'var(--accent)', flexShrink: 0 }} />
-              <span>AI 导演正在为你选镜、编排节奏与写字幕（约 5–15 秒）…</span>
+              <span>AI 制片导演正在精读多帧镜头、编排解说与包装（约 5–15 秒）…</span>
             </div>
           )}
 
@@ -785,7 +1054,10 @@ export const DirectorStudio: React.FC<Props> = ({
               <video
                 ref={videoRef}
                 className={`monitor-video ${activeClip?.cropMode === 'blur_fit' ? 'blur-fg' : ''}`}
-                style={activeClip?.cropMode === 'face_center' ? { objectPosition: facePos } : undefined}
+                style={{
+                  ...(activeClip?.cropMode === 'face_center' ? { objectPosition: facePos } : {}),
+                  filter: activeColorFilter,
+                }}
                 src={proxyUrl}
                 muted={activeClip?.muteVideoOnly}
                 playsInline
@@ -799,7 +1071,7 @@ export const DirectorStudio: React.FC<Props> = ({
                     try { blurBgRef.current.currentTime = targetSec; } catch { /* ignore */ }
                   }
                   if (isPlayingRef.current) {
-                    vid.volume = effectiveMusicMode === 'builtin' ? 0.8 : 1.0;
+                    vid.volume = activeVoUrl ? 0.22 : effectiveMusicMode === 'builtin' ? 0.78 : 1.0;
                     void vid.play().catch(() => {});
                     void blurBgRef.current?.play().catch(() => {});
                   }
@@ -820,6 +1092,7 @@ export const DirectorStudio: React.FC<Props> = ({
                 }}
               />
               {bgmUrl && <audio ref={bgmRef} src={bgmUrl} loop preload="auto" />}
+              {activeVoUrl && <audio ref={voRef} src={activeVoUrl} preload="auto" />}
             </>
           ) : (
             <svg className="monitor-video" viewBox="0 0 360 640" preserveAspectRatio="xMidYMid slice">
@@ -842,11 +1115,21 @@ export const DirectorStudio: React.FC<Props> = ({
             <div className="broll-pill-live">盖画面 · {activeClip.brollOverlays[0].assetLabel}</div>
           )}
 
-          {activeClip?.fancyTitle?.text && (
+          {activeClip?.graphicCard?.title ? (
+            <div className={`editorial-card-overlay kind-${activeClip.graphicCard.kind || 'doc_card'}`}>
+              {activeClip.graphicCard.badge && (
+                <div className="editorial-card-badge">{activeClip.graphicCard.badge}</div>
+              )}
+              <div className="editorial-card-title">{activeClip.graphicCard.title}</div>
+              {activeClip.graphicCard.subtitle && (
+                <div className="editorial-card-sub">{activeClip.graphicCard.subtitle}</div>
+              )}
+            </div>
+          ) : activeClip?.fancyTitle?.text ? (
             <div className={`fancy-title-overlay style-${activeClip.fancyTitle.style || 'banner_yellow'}`}>
               {activeClip.fancyTitle.style === 'location_pill' ? `📍 ${activeClip.fancyTitle.text}` : activeClip.fancyTitle.text}
             </div>
-          )}
+          ) : null}
 
           {activeClip?.spotlights && activeClip.spotlights.map((sp, spIdx) => (
             <div
@@ -855,7 +1138,8 @@ export const DirectorStudio: React.FC<Props> = ({
               style={{ left: `${Math.round(sp.x * 100)}%`, top: `${Math.round(sp.y * 100)}%` }}
               title="点「调位置」后轻点画面可移动此指示点"
             >
-              <span className="spotlight-tag">↓ {sp.label}</span>
+              <span className="spotlight-tag">{sp.label}</span>
+              <span className="spotlight-stem" />
               <span className="spotlight-dot" />
             </div>
           ))}
@@ -869,9 +1153,13 @@ export const DirectorStudio: React.FC<Props> = ({
           <div className="safe-guide-right" aria-hidden="true"><span /><span /><span /></div>
           <div className="safe-guide-bottom" aria-hidden="true">视频号标题防遮挡区</div>
 
-          {(script?.subtitleEnabled ?? true) && activeClip?.editedText && !activeClip.muteVideoOnly && (
-            <div className="subtitle-overlay">{activeClip.editedText.slice(0, 28)}</div>
-          )}
+          {(script?.subtitleEnabled ?? true) &&
+            (activeClip?.narrationText || activeClip?.editedText) &&
+            (!activeClip?.muteVideoOnly || Boolean(activeClip?.narrationText)) && (
+              <div className="subtitle-overlay">
+                {(activeClip?.narrationText || activeClip?.editedText || '').slice(0, 32)}
+              </div>
+            )}
         </div>
 
         <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -972,6 +1260,67 @@ export const DirectorStudio: React.FC<Props> = ({
               </button>
             </div>
           </div>
+
+          {script && (
+            <div className="film-craft-bar">
+              <div className="film-craft-row">
+                <label className="craft-chip">
+                  <span>调色</span>
+                  <select
+                    aria-label="画面调色风格"
+                    value={script.colorGrade ?? 'documentary_natural'}
+                    onChange={(e) => void handleToggleGlobal({ colorGrade: e.target.value as ColorGrade })}
+                  >
+                    {COLOR_GRADE_LABELS.map((c) => (
+                      <option key={c.id} value={c.id}>{c.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="craft-chip">
+                  <span>转场</span>
+                  <select
+                    aria-label="镜头转场风格"
+                    value={script.transitionStyle ?? 'dissolve'}
+                    onChange={(e) => void handleToggleGlobal({ transitionStyle: e.target.value as TransitionStyle })}
+                  >
+                    {TRANSITION_LABELS.map((t) => (
+                      <option key={t.id} value={t.id}>{t.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className={`audio-mode-btn ${script.denoiseEnabled !== false ? 'active-chip' : ''}`}
+                  onClick={() => void handleToggleGlobal({ denoiseEnabled: !(script.denoiseEnabled !== false) })}
+                >
+                  {script.denoiseEnabled !== false ? '风噪降噪开' : '降噪关'}
+                </button>
+              </div>
+              <div className="film-craft-row">
+                <label className="craft-chip">
+                  <span>旁白声</span>
+                  <select
+                    aria-label="AI旁白音色"
+                    value={script.narratorVoice ?? 'Ethan'}
+                    onChange={(e) => void handleToggleGlobal({ narratorVoice: e.target.value as NarratorVoice })}
+                  >
+                    {NARRATOR_VOICE_LABELS.map((v) => (
+                      <option key={v.id} value={v.id}>{v.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="audio-mode-btn craft-tts-btn"
+                  disabled={ttsAllBusy}
+                  onClick={() => void handleGenerateAllTts()}
+                >
+                  {ttsAllBusy ? <Loader2 size={12} className="spin" /> : <Sparkles size={12} />}
+                  {ttsAllBusy ? '全片配音中…' : '一键全片 AI 配旁白'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 
@@ -1079,11 +1428,93 @@ export const DirectorStudio: React.FC<Props> = ({
                   </div>
                 )}
 
-                {(clip.fancyTitle?.text || (clip.spotlights && clip.spotlights.length > 0)) && (
+                {/* 双模式旁白解说区（AI 配音 + 真人录音） */}
+                <div className="narration-box" onClick={(e) => e.stopPropagation()}>
+                  <div className="narration-head">
+                    <span className="narration-label">
+                      旁白解说
+                      {clip.voiceoverRelPath && (
+                        <em className={`vo-badge ${clip.voiceoverSource === 'user_record' ? 'is-user' : 'is-ai'}`}>
+                          {clip.voiceoverSource === 'user_record' ? '✓ 真人旁白' : '✓ AI旁白'}
+                        </em>
+                      )}
+                    </span>
+                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn-subtle"
+                        style={{ height: 22, fontSize: 11 }}
+                        onClick={() => setEditingNarrationClipId(editingNarrationClipId === clip.clipId ? null : clip.clipId)}
+                      >
+                        {clip.narrationText ? '改旁白' : '+ 写旁白'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-subtle"
+                        style={{ height: 22, fontSize: 11, color: 'var(--accent)' }}
+                        disabled={ttsBusyClipId === clip.clipId}
+                        onClick={() => void handleGenerateClipTts(clip)}
+                      >
+                        {ttsBusyClipId === clip.clipId ? <Loader2 size={11} className="spin" /> : <Sparkles size={11} />}
+                        AI配这句
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn-subtle ${recordingClipId === clip.clipId ? 'recording-pill' : ''}`}
+                        style={{ height: 22, fontSize: 11 }}
+                        disabled={ttsBusyClipId === clip.clipId}
+                        onClick={() => void handleToggleRecordClipVo(clip)}
+                      >
+                        {recordingClipId === clip.clipId ? <Square size={10} /> : <Mic size={11} />}
+                        {recordingClipId === clip.clipId ? '停录保存' : '自己录'}
+                      </button>
+                    </div>
+                  </div>
+                  {editingNarrationClipId === clip.clipId ? (
+                    <textarea
+                      className="text-input"
+                      style={{ minHeight: 54, padding: '6px 8px', fontSize: 12.5, lineHeight: 1.5, marginTop: 4 }}
+                      defaultValue={clip.narrationText || ''}
+                      placeholder="写一句像纪录片博主那样真诚、有画面感的旁白…"
+                      onBlur={(e) => {
+                        const val = e.target.value.trim();
+                        setEditingNarrationClipId(null);
+                        if (val !== (clip.narrationText || '')) {
+                          const next: ScriptContent = JSON.parse(JSON.stringify(script)) as ScriptContent;
+                          next.clips[idx]!.narrationText = val;
+                          next.clips[idx]!.manuallyEdited = true;
+                          void persistScriptMutation(next, '编辑旁白解说词');
+                        }
+                      }}
+                      autoFocus
+                    />
+                  ) : clip.narrationText ? (
+                    <div className="narration-text">{clip.narrationText}</div>
+                  ) : null}
+                </div>
+
+                {(clip.graphicCard?.title || clip.fancyTitle?.text || (clip.spotlights && clip.spotlights.length > 0) || (clip.sfxCue && clip.sfxCue !== 'none')) && (
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
-                    {clip.fancyTitle?.text && (
+                    {clip.graphicCard?.title && (
+                      <span className="editorial-tag-pill">
+                        {clip.graphicCard.kind === 'opening_slate'
+                          ? '片头大卡'
+                          : clip.graphicCard.kind === 'location_bar'
+                            ? '地标条'
+                            : clip.graphicCard.kind === 'variety_pop'
+                              ? '花字'
+                              : '科普卡'}
+                        ：{clip.graphicCard.title}
+                      </span>
+                    )}
+                    {!clip.graphicCard?.title && clip.fancyTitle?.text && (
                       <span style={{ fontSize: 11.5, fontWeight: 700, padding: '2px 8px', borderRadius: 6, background: '#fef3c7', color: '#92400e' }}>
                         花字：{clip.fancyTitle.text}
+                      </span>
+                    )}
+                    {clip.sfxCue && clip.sfxCue !== 'none' && (
+                      <span className="sfx-tag-pill">
+                        音效：{clip.sfxCue === 'whoosh' ? '扫风转场' : clip.sfxCue === 'chime' ? '清脆弹出' : '快门定格'}
                       </span>
                     )}
                     {clip.spotlights?.map((sp, spIdx) => (
@@ -1146,6 +1577,15 @@ export const DirectorStudio: React.FC<Props> = ({
           )}
         </div>
       </section>
+
+      <input
+        ref={voFileInputRef}
+        type="file"
+        accept="audio/*"
+        capture="user"
+        style={{ display: 'none' }}
+        onChange={(e) => void handleVoiceoverFileSelected(e)}
+      />
 
       <MusicLibraryModal
         open={musicLibOpen}

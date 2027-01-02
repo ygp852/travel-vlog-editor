@@ -7,6 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { getFfmpegBin, probeVideo, sliceSourceVideo } from '../src/server/core/media.js';
+import { resolveVideoEncoder } from '../src/server/core/exporter.js';
+import { deriveDashScopeTtsUrl } from '../src/server/core/voiceover.js';
 import { startStudioServer, type RunningServerHandle } from '../src/server/index.js';
 import type { ScriptContent } from '../src/shared/schema.js';
 
@@ -34,6 +36,7 @@ async function startMockAiServer(): Promise<MockAiController> {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
+      try {
       const url = req.url ?? '';
       if (state.failStatus) {
         res.writeHead(state.failStatus, { 'Content-Type': 'application/json' });
@@ -91,14 +94,15 @@ async function startMockAiServer(): Promise<MockAiController> {
           return;
         }
 
-        // Vision multimodal tagging
+        // Vision multimodal tagging (supports both V1 single-frame and V2 batched multi-frame)
         if (Array.isArray(firstUser?.content)) {
           state.vlCalls += 1;
           const textPart = firstUser.content.find((p: { type?: string }) => p.type === 'text') as { text?: string } | undefined;
+          const imageParts = firstUser.content.filter((p: { type?: string }) => p.type === 'image_url');
           const m = /文件名：([^）]+)/.exec(textPart?.text ?? '');
           if (m?.[1]) state.vlFilenames.push(m[1]);
           const isDji = (m?.[1] ?? '').toUpperCase().startsWith('DJI');
-          const tagJson = isDji
+          const baseTag = isDji
             ? {
                 description: '鱼子西日照金山雪山全景',
                 sceneType: '风景',
@@ -117,11 +121,46 @@ async function startMockAiServer(): Promise<MockAiController> {
                 faceCenterX: 0.48,
                 faceCenterY: 0.36,
               };
+          const payload = imageParts.length > 1
+            ? imageParts.map((_, idx) => ({
+                ...baseTag,
+                description: `${baseTag.description}（第${idx + 1}段动作）`,
+              }))
+            : baseTag;
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             id: 'chatcmpl-vl',
             object: 'chat.completion',
-            choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(tagJson) }, finish_reason: 'stop' }],
+            choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(payload) }, finish_reason: 'stop' }],
+          }));
+          return;
+        }
+
+        // V2 Interactive clarifying producer chat
+        if (sysStr.includes('创意对齐对话')) {
+          const allUserText = body.messages
+            .filter((m) => m.role === 'user')
+            .map((m) => String(m.content ?? ''))
+            .join('\n');
+          const isDetailed = allUserText.includes('纪录片') || allUserText.includes('蕾儿乔什') || allUserText.includes('直接开剪');
+          const chatOut = isDetailed
+            ? {
+                action: 'execute',
+                reply: '收到！就按「蕾儿乔什看世界」那种克制纪实感 + 温暖旁白 + 磨砂科普卡来剪。',
+                quickReplies: [],
+                proposedBrief: '纪实旅行风格，克制磨砂科普卡，柔和叠化，草原暖金调色',
+              }
+            : {
+                action: 'ask',
+                reply: '我看到专辑里有雪山全景和山顶口播！开剪前想确认一下：你更偏向哪种叙事风格？要不要给画面配一句温柔旁白？',
+                quickReplies: ['纪录片克制风（像蕾儿乔什）', '电影感舒缓风景 Vlog', '轻松科普解说风'],
+                proposedBrief: '先按纪录片克制风剪一条精华版',
+              };
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            id: 'chatcmpl-producer',
+            object: 'chat.completion',
+            choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(chatOut) }, finish_reason: 'stop' }],
           }));
           return;
         }
@@ -131,7 +170,7 @@ async function startMockAiServer(): Promise<MockAiController> {
         const userStr = typeof firstUser?.content === 'string' ? firstUser.content : '';
 
         if (sysStr.includes('增量修改')) {
-          const curMatch = /当前剧本：(\{[\s\S]*?\})\n专辑可用素材：/.exec(userStr);
+          const curMatch = /当前剧本：(\{[^\n]+\})/.exec(userStr);
           const curScript = JSON.parse(curMatch?.[1] ?? '{}') as ScriptContent;
           const nextScript: ScriptContent = JSON.parse(JSON.stringify(curScript)) as ScriptContent;
           if (userStr.includes('砍掉开头') && nextScript.clips.length > 1) {
@@ -154,7 +193,7 @@ async function startMockAiServer(): Promise<MockAiController> {
         }
 
         // Initial script generation
-        const catMatch = /可用素材场记库：(\[[\s\S]*\])/.exec(userStr);
+        const catMatch = /可用素材场记库：(\[[^\n]+\])/.exec(userStr);
         const catalog = JSON.parse(catMatch?.[1] ?? '[]') as Array<{
           assetId: string;
           filename: string;
@@ -228,6 +267,10 @@ async function startMockAiServer(): Promise<MockAiController> {
 
       res.writeHead(404);
       res.end('Not Found');
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: String(err) } }));
+      }
     });
   });
 
@@ -1135,5 +1178,162 @@ describe('旅拍 AI 导演与极简精修台 · 20 项 TDD 契约全链路实证
       body: JSON.stringify({ lanEnabled: false }),
     });
     await new Promise((r) => setTimeout(r, 150));
+  });
+
+  it('V2-01 & V2-02: 多帧密集场记落库 + 一键重扫 + 会反问制片导演多轮对齐', async () => {
+    // V2-01: Verify dense multi-frame visual_segments (>= 2 per valid clip) persisted in SQLite
+    const assets = server.getDb().listMediaAssets(albumId);
+    const validDji = assets.find((a) => a.filename === 'DJI_0001.MP4')!;
+    const vSegs = server.getDb().listVisualSegments(validDji.id);
+    assert.ok(vSegs.length >= 2, `Expected >=2 dense visual segments, got ${vSegs.length}`);
+    assert.ok(vSegs[0]!.startMs < vSegs[1]!.startMs);
+
+    // V2-02: Vague user message -> AI Producer asks clarifying question with quickReplies
+    const askRes = await fetch(`${baseUrl}/api/albums/${albumId}/director/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: [{ role: 'user', text: '帮我剪一下这段旅行视频' }],
+        hasExistingDraft: false,
+      }),
+    });
+    assert.equal(askRes.status, 200);
+    const askJson = (await askRes.json()) as { action: string; reply: string; quickReplies: string[] };
+    assert.equal(askJson.action, 'ask');
+    assert.ok(askJson.quickReplies.length >= 2);
+
+    // Follow-up with clear style -> AI Producer switches to execute
+    const execRes = await fetch(`${baseUrl}/api/albums/${albumId}/director/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: [
+          { role: 'user', text: '帮我剪一下这段旅行视频' },
+          { role: 'assistant', text: askJson.reply },
+          { role: 'user', text: '要纪录片克制风（像蕾儿乔什），加旁白和科普卡' },
+        ],
+        hasExistingDraft: false,
+      }),
+    });
+    assert.equal(execRes.status, 200);
+    const execJson = (await execRes.json()) as { action: string; proposedBrief?: string };
+    assert.equal(execJson.action, 'execute');
+    assert.ok((execJson.proposedBrief ?? '').length > 0);
+  });
+
+  it('V2-03 & V2-04 & V2-05: 真人旁白降噪挂载 + 百炼TTS地址推导 + 矢量磨砂科普卡/片头大卡/45°折线标注 + 调色叠化音效真导出与抽帧取证', async () => {
+    // V2-03a: Verify Bailian workspace TTS endpoint derivation
+    const ttsUrl = deriveDashScopeTtsUrl('https://ws-wmj8urlbpbkly04l.cn-beijing.maas.aliyuncs.com/compatible-mode/v1');
+    assert.equal(
+      ttsUrl,
+      'https://ws-wmj8urlbpbkly04l.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
+    );
+
+    // V2-05: Verify hardware/software video encoder resolution
+    const enc = await resolveVideoEncoder();
+    assert.ok(enc === 'h264_videotoolbox' || enc === 'libx264');
+
+    // Prepare a rich V2 documentary script (蕾儿乔什看世界 aesthetic) with opening_slate + doc_card + spotlight + SFX + colorGrade + dissolve
+    const cur = (await (await fetch(`${baseUrl}/api/drafts/${longDraftId}`)).json()) as { version: { content: ScriptContent } };
+    const v2Script: ScriptContent = JSON.parse(JSON.stringify(cur.version.content)) as ScriptContent;
+    v2Script.aspectRatio = '9:16';
+    v2Script.stylePreset = 'documentary';
+    v2Script.colorGrade = 'warm_savanna';
+    v2Script.transitionStyle = 'dissolve';
+    v2Script.denoiseEnabled = true;
+    v2Script.musicMode = 'builtin';
+    v2Script.subtitleEnabled = true;
+
+    if (v2Script.clips[0]) {
+      v2Script.clips[0].sourceInMs = 0;
+      v2Script.clips[0].sourceOutMs = 2600;
+      v2Script.clips[0].keepRanges = [{ startMs: 0, endMs: 2600 }];
+      v2Script.clips[0].brollOverlays = [];
+      v2Script.clips[0].narrationText = '清晨的黄海湿地薄雾未散，我们终于在芦苇荡深处与野生麋鹿群重逢。';
+      v2Script.clips[0].graphicCard = {
+        kind: 'opening_slate',
+        title: '盐城 · 荒野重逢',
+        subtitle: '江苏黄海湿地的野生麋鹿与守护者',
+        badge: 'FIELD NOTES · 01',
+      };
+      v2Script.clips[0].spotlights = [];
+      v2Script.clips[0].sfxCue = 'whoosh';
+    }
+    if (v2Script.clips[1]) {
+      v2Script.clips[1].sourceInMs = 0;
+      v2Script.clips[1].sourceOutMs = 2600;
+      v2Script.clips[1].keepRanges = [{ startMs: 0, endMs: 2600 }];
+      v2Script.clips[1].brollOverlays = [];
+      v2Script.clips[1].narrationText = '它们曾在这片土地上绝迹百年，如今重新成为湿地里最安静的主人。';
+      v2Script.clips[1].graphicCard = {
+        kind: 'doc_card',
+        title: '野生麋鹿 · 国家一级保护',
+        subtitle: '曾在本土绝迹百年，如今在黄海湿地重归荒野',
+        badge: 'DAY 01 · 江苏盐城',
+      };
+      v2Script.clips[1].spotlights = [{
+        label: '野生麋鹿群',
+        targetQuery: '麋鹿',
+        x: 0.56,
+        y: 0.52,
+        locatedByVision: true,
+      }];
+      v2Script.clips[1].sfxCue = 'chime';
+    }
+
+    const saveV2 = await fetch(`${baseUrl}/api/drafts/${longDraftId}/manual-edit`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: v2Script, summary: 'V2 纪录片级视觉包装与音效测试' }),
+    });
+    assert.equal(saveV2.status, 200);
+
+    // V2-03b: Synthesize a real 2s WAV speech-like recording & upload to clip 1 voiceover endpoint
+    const sampleVoWav = path.join(os.tmpdir(), `v2-vo-${Date.now()}.wav`);
+    execFileSync(getFfmpegBin(), [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=2.0',
+      '-ar', '44100', '-ac', '1', sampleVoWav,
+    ], { stdio: 'ignore' });
+    const form = new FormData();
+    form.append('file', new Blob([fs.readFileSync(sampleVoWav)], { type: 'audio/wav' }), 'my-narration.wav');
+    const voUploadRes = await fetch(`${baseUrl}/api/drafts/${longDraftId}/clips/${v2Script.clips[0]!.clipId}/voiceover`, {
+      method: 'POST',
+      body: form,
+    });
+    assert.equal(voUploadRes.status, 200);
+    const voUploadJson = (await voUploadRes.json()) as { ok: boolean; voiceoverRelPath: string; durationMs: number };
+    assert.equal(voUploadJson.ok, true);
+    assert.ok(voUploadJson.durationMs >= 1500);
+    const voStreamRes = await fetch(`${baseUrl}/media/voiceover/${albumId}/${encodeURIComponent(path.basename(voUploadJson.voiceoverRelPath))}`);
+    assert.equal(voStreamRes.status, 200);
+    fs.rmSync(sampleVoWav, { force: true });
+
+    // V2-04: Full real 1080x1920 documentary export with vector PNG overlays + color grade + xfade + SFX + VO + BGM
+    const expV2 = await fetch(`${baseUrl}/api/drafts/${longDraftId}/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ syncWait: true }),
+    });
+    assert.equal(expV2.status, 200);
+    const expV2Json = (await expV2.json()) as { ok: boolean; exportRelPath: string };
+    assert.equal(expV2Json.ok, true);
+    const mp4V2 = path.join(dataDirMigrated, expV2Json.exportRelPath);
+    const probeV2 = await probeVideo(mp4V2);
+    assert.equal(probeV2.width, 1080);
+    assert.equal(probeV2.height, 1920);
+    assert.equal(probeV2.videoCodec, 'h264');
+    assert.equal(probeV2.audioCodec, 'aac');
+
+    // Extract 2 verification frames into output/tests/visual/ for human/AI visual inspection!
+    const visualDir = path.resolve(import.meta.dirname, '..', 'output', 'tests', 'visual');
+    fs.mkdirSync(visualDir, { recursive: true });
+    execFileSync(getFfmpegBin(), [
+      '-y', '-ss', '1.2', '-i', mp4V2, '-frames:v', '1', path.join(visualDir, 'v2-opening-slate.png'),
+    ], { stdio: 'ignore' });
+    execFileSync(getFfmpegBin(), [
+      '-y', '-ss', '3.5', '-i', mp4V2, '-frames:v', '1', path.join(visualDir, 'v2-doc-card-spotlight.png'),
+    ], { stdio: 'ignore' });
+    assert.ok(fs.existsSync(path.join(visualDir, 'v2-opening-slate.png')));
+    assert.ok(fs.existsSync(path.join(visualDir, 'v2-doc-card-spotlight.png')));
   });
 });

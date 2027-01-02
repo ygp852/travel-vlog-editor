@@ -56,3 +56,15 @@
 3. **编译后 `dist/server/server/index.js` 静态目录解析偏移**：真实生产启动后 Playwright 暴露 `PROJECT_ROOT` 解析到了 `dist/`；改为向上查找 `package.json` 锚点后前后端一体化服务正常。
 4. **局域网切换热重启与测试头防绕过**：将 `x-test-remote-ip` 严格限定为仅 `ALLOW_TEST_IP_HEADER=1` 且真实来源为 loopback 时生效，并将 `onLanToggle` 延后至 HTTP 响应刷新后执行，避免切换开关时掐断当次配置保存响应。
 5. **中文字幕字体匹配**：本机已装中文字体家族名为 `Noto Sans SC`，更新 ASS 样式字体并经导出抽帧肉眼确认中文清晰渲染无方块。
+
+## 5. V2 增量升级验收实证（`V2-01` – `V2-05` · B 站纪实品质）
+
+> 复验时间：2027-01-02 · 构建 `npm run build` 退出码 `0` · 全量 `npm test` **17/17 全部 `pass`**（V1 15 项零回归 + V2 新增 2 组覆盖 `V2-01`–`V2-05`）
+
+| ID | 状态 | 实测证据与产物路径 |
+|---|---|---|
+| `V2-01` | `pass` | 建库自动多帧密集抽样（单条视频 2–8 帧，批量单次 VL 请求），SQLite `visual_segments` 实证写入 >=2 条带独立 `startMs/endMs` 的动作场记；导入页新增「深度重扫多帧」支持旧专辑一键重跑 |
+| `V2-02` | `pass` | `POST /api/albums/:id/director/chat` 实测：宽泛需求返回 `action="ask"` 与 3 个可点快捷回复；明确纪实风格后返回 `action="execute"` 并自动触发分镜编排 |
+| `V2-03` | `pass` | 实证百炼专属工作空间 TTS 原生地址推导（`deriveDashScopeTtsUrl` → `.../api/v1/services/aigc/multimodal-generation/generation`）与实测 HTTP/2 端点可达；实测真人 WAV 录音上传经 FFmpeg `highpass + afftdn + loudnorm` 转码 MP3 落盘并可通过 `/media/voiceover/:albumId/:filename` 播放；混音导出自动压低户外原声至 `0.24` 凸显旁白 |
+| `V2-04` | `pass` | `@resvg/resvg-js@2.6.2` 矢量透明 PNG 渲染 + FFmpeg alpha 渐入渐出 + `warm_savanna` 调色 + `xfade` 柔和叠化 + `whoosh/chime` 音效真实导出 1080×1920 成片；抽帧实拍 `output/tests/visual/v2-opening-slate.png`（电影感磨砂片头卡 + 标点智能断行安全带字幕）与 `output/tests/visual/v2-doc-card-spotlight.png`（极简磨砂科普卡 + 45°折线目标标注）均经肉眼审图确认 |
+| `V2-05` | `pass` | `resolveVideoEncoder()` 实测自动识别 macOS `h264_videotoolbox` 硬件加速并在 Linux 优雅回退 `libx264`；终混阶段优化为 `-c:v copy` 避免整片二次重编码，大幅缩短导出耗时并保留更锐画质 |
