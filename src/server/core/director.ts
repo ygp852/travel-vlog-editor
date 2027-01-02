@@ -403,8 +403,11 @@ export async function chatWithDirector(
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.text ?? '';
 
   // If user already explicitly confirmed or gave a concrete revision on an existing draft, execute immediately
+  const concreteEditRe = /开始剪|直接剪|就按这个|确认开剪|照这个做|生成吧|开干|帮我改成|把第|删掉|去掉|加一个|换成|切净音|关掉字幕|标出来|指出来/;
+  const existingDraftDirectRe = /调色|滤镜|转场|科普卡|片头|地标条|花字|旁白|配音|配乐|音乐|降噪|竖屏|横屏|剪短|剪长|节奏|标出|指出|换一首|改成/;
   if (
-    /开始剪|直接剪|就按这个|确认开剪|照这个做|生成吧|开干|帮我改成|把第|删掉|去掉|加一个|换成|切净音|关掉字幕|标出来|指出来/.test(lastUserMsg) ||
+    concreteEditRe.test(lastUserMsg) ||
+    (hasExistingDraft && existingDraftDirectRe.test(lastUserMsg)) ||
     userTurns >= 3
   ) {
     return {
@@ -593,14 +596,24 @@ ${CAPABILITY_BOUNDARY_RULES}
     const match = rawText.match(/\{[\s\S]*\}/);
     const parsed = JSON.parse(match ? match[0] : '{}') as unknown;
     const validated = ScriptContentSchema.parse(parsed);
+    const prevById = new Map(current.clips.map((pc) => [pc.clipId, pc]));
     const cleanClips = validated.clips
       .filter((c) => validAssetIds.has(c.assetId))
       .map((c) => {
         const asset = assetMap.get(c.assetId)!;
+        const prev = prevById.get(c.clipId);
         const clampedOut = Math.min(asset.durationMs, Math.max(c.sourceInMs + 400, c.sourceOutMs));
+        // Protect existing AI/user voiceover files when LLM omits voiceoverRelPath on unchanged narration
+        const narrationUnchanged = Boolean(prev && prev.narrationText.trim() === c.narrationText.trim());
+        const preservedVoRel = c.voiceoverRelPath ?? (narrationUnchanged ? prev?.voiceoverRelPath ?? null : null);
+        const preservedVoSource = c.voiceoverRelPath
+          ? c.voiceoverSource
+          : (narrationUnchanged && prev?.voiceoverRelPath ? prev.voiceoverSource : 'none');
         return {
           ...c,
           sourceOutMs: clampedOut,
+          voiceoverRelPath: preservedVoRel,
+          voiceoverSource: preservedVoSource,
           brollOverlays: c.brollOverlays.filter((ov) => validAssetIds.has(ov.assetId)),
           alternatives: c.alternatives.filter((alt) => validAssetIds.has(alt.assetId)),
         };

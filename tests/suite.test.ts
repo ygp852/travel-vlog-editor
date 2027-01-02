@@ -1188,6 +1188,20 @@ describe('旅拍 AI 导演与极简精修台 · 20 项 TDD 契约全链路实证
     assert.ok(vSegs.length >= 2, `Expected >=2 dense visual segments, got ${vSegs.length}`);
     assert.ok(vSegs[0]!.startMs < vSegs[1]!.startMs);
 
+    // V2-01b: reanalyzeVisuals skips redundant ASR & proxy regen, only re-runs dense multi-frame VL
+    mockAi.resetCounts();
+    const rescanRes = await fetch(`${baseUrl}/api/albums/${albumId}/index`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmCost: true, reanalyzeVisuals: true }),
+    });
+    assert.equal(rescanRes.status, 202);
+    const rescanJson = (await rescanRes.json()) as { jobId: string };
+    const rescanJob = await waitForJobDone(baseUrl, rescanJson.jobId);
+    assert.equal(rescanJob.status, 'completed');
+    assert.equal(mockAi.asrCalls, 0, 'reanalyzeVisuals must NOT waste ASR quota on already-indexed clips');
+    assert.ok(mockAi.vlCalls >= 2, 'reanalyzeVisuals must re-run multi-frame VL');
+
     // V2-02: Vague user message -> AI Producer asks clarifying question with quickReplies
     const askRes = await fetch(`${baseUrl}/api/albums/${albumId}/director/chat`, {
       method: 'POST',
@@ -1288,10 +1302,10 @@ describe('旅拍 AI 导演与极简精修台 · 20 项 TDD 契约全链路实证
     });
     assert.equal(saveV2.status, 200);
 
-    // V2-03b: Synthesize a real 2s WAV speech-like recording & upload to clip 1 voiceover endpoint
+    // V2-03b: Synthesize a real 3.5s WAV speech-like recording (longer than 2.6s clip!) & verify auto-extend + user_record protection
     const sampleVoWav = path.join(os.tmpdir(), `v2-vo-${Date.now()}.wav`);
     execFileSync(getFfmpegBin(), [
-      '-y', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=2.0',
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=3.5',
       '-ar', '44100', '-ac', '1', sampleVoWav,
     ], { stdio: 'ignore' });
     const form = new FormData();
@@ -1301,12 +1315,43 @@ describe('旅拍 AI 导演与极简精修台 · 20 项 TDD 契约全链路实证
       body: form,
     });
     assert.equal(voUploadRes.status, 200);
-    const voUploadJson = (await voUploadRes.json()) as { ok: boolean; voiceoverRelPath: string; durationMs: number };
+    const voUploadJson = (await voUploadRes.json()) as {
+      ok: boolean;
+      voiceoverRelPath: string;
+      durationMs: number;
+      version: { content: ScriptContent };
+    };
     assert.equal(voUploadJson.ok, true);
-    assert.ok(voUploadJson.durationMs >= 1500);
+    assert.ok(voUploadJson.durationMs >= 3200);
+    // Clip 0 must auto-extend beyond 2600ms so voiceover is not chopped mid-sentence!
+    const extendedClip0 = voUploadJson.version.content.clips[0]!;
+    assert.ok(extendedClip0.sourceOutMs >= 3500, `Expected clip auto-extend >=3500ms, got ${extendedClip0.sourceOutMs}`);
     const voStreamRes = await fetch(`${baseUrl}/media/voiceover/${albumId}/${encodeURIComponent(path.basename(voUploadJson.voiceoverRelPath))}`);
     assert.equal(voStreamRes.status, 200);
     fs.rmSync(sampleVoWav, { force: true });
+
+    // Verify tts-all protects user_record clip (does not overwrite her voice!)
+    const ttsAllProt = await fetch(`${baseUrl}/api/drafts/${longDraftId}/tts-all`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice: 'Ethan' }),
+    });
+    // Clip 1 has narrationText and mock server doesn't implement DashScope TTS so clip 1 errors cleanly OR clip 0 stays user_record
+    const afterTtsDraft = (await (await fetch(`${baseUrl}/api/drafts/${longDraftId}`)).json()) as { version: { content: ScriptContent } };
+    assert.equal(afterTtsDraft.version.content.clips[0]!.voiceoverSource, 'user_record');
+    assert.equal(afterTtsDraft.version.content.clips[0]!.voiceoverRelPath, voUploadJson.voiceoverRelPath);
+    assert.ok(ttsAllProt.status === 200 || ttsAllProt.status === 400);
+
+    // Verify reviseScriptWithInstruction preserves user's voiceoverRelPath when narration didn't change
+    const revKeepVo = await fetch(`${baseUrl}/api/drafts/${longDraftId}/revise`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ instruction: '把节奏微调一下', forceApply: true }),
+    });
+    assert.equal(revKeepVo.status, 200);
+    const afterRevDraft = (await (await fetch(`${baseUrl}/api/drafts/${longDraftId}`)).json()) as { version: { content: ScriptContent } };
+    assert.equal(afterRevDraft.version.content.clips[0]!.voiceoverRelPath, voUploadJson.voiceoverRelPath);
+    assert.equal(afterRevDraft.version.content.clips[0]!.voiceoverSource, 'user_record');
 
     // V2-04: Full real 1080x1920 documentary export with vector PNG overlays + color grade + xfade + SFX + VO + BGM
     const expV2 = await fetch(`${baseUrl}/api/drafts/${longDraftId}/export`, {

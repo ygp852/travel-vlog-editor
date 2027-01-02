@@ -10,7 +10,7 @@ import type { StudioDatabase } from '../db.js';
 import { computeClipEffectiveDurationMs } from './director.js';
 import { computeFileFingerprint } from './fingerprint.js';
 import { renderClipOverlayPng } from './graphics.js';
-import { getFfmpegBin, probeVideo, resolveSourceSlice, runFfmpegCancellable } from './media.js';
+import { getFfmpegBin, probeAudioDurationMs, probeVideo, resolveSourceSlice, runFfmpegCancellable } from './media.js';
 import { ensureTrackFile } from './music.js';
 import { ensureSfxFile } from './sfx.js';
 
@@ -22,13 +22,16 @@ export async function resolveVideoEncoder(): Promise<'h264_videotoolbox' | 'libx
   if (cachedHwEncoder) return cachedHwEncoder;
   if (process.platform === 'darwin') {
     try {
-      const { stdout } = await execFileAsync(getFfmpegBin(), ['-hide_banner', '-encoders'], { timeout: 5000 });
-      if (stdout.includes('h264_videotoolbox')) {
-        cachedHwEncoder = 'h264_videotoolbox';
-        return cachedHwEncoder;
-      }
+      // Run a 0.1s real VideoToolbox smoke test instead of trusting -encoders text alone
+      await execFileAsync(
+        getFfmpegBin(),
+        ['-y', '-f', 'lavfi', '-i', 'color=c=black:s=160x90:d=0.1', '-c:v', 'h264_videotoolbox', '-b:v', '1M', '-pix_fmt', 'yuv420p', '-f', 'null', '-'],
+        { timeout: 6000 },
+      );
+      cachedHwEncoder = 'h264_videotoolbox';
+      return cachedHwEncoder;
     } catch {
-      // Fallback to software x264
+      // Hardware encoder unavailable or blocked on this Mac session -> clean software fallback
     }
   }
   cachedHwEncoder = 'libx264';
@@ -325,7 +328,7 @@ export class ExportManager {
             const brollPartMs = Math.min(segDurMs, ovAvailMs);
 
             const part1Out = path.join(tempDir, `seg_${i}_${rIdx}_p1.mp4`);
-            await this.renderSegmentWithOverlay(
+            const actualP1Sec = await this.renderSegmentWithOverlay(
               masterPath,
               range.startMs,
               brollPartMs,
@@ -349,11 +352,11 @@ export class ExportManager {
               },
             );
             segFiles.push(part1Out);
-            segDurationsSec.push(brollPartMs / 1000);
+            segDurationsSec.push(actualP1Sec);
 
             if (segDurMs - brollPartMs >= 300) {
               const part2Out = path.join(tempDir, `seg_${i}_${rIdx}_p2.mp4`);
-              await this.renderSingleSegment(
+              const actualP2Sec = await this.renderSingleSegment(
                 masterPath,
                 range.startMs + brollPartMs,
                 segDurMs - brollPartMs,
@@ -375,10 +378,10 @@ export class ExportManager {
                 },
               );
               segFiles.push(part2Out);
-              segDurationsSec.push((segDurMs - brollPartMs) / 1000);
+              segDurationsSec.push(actualP2Sec);
             }
           } else {
-            await this.renderSingleSegment(
+            const actualSegSec = await this.renderSingleSegment(
               masterPath,
               range.startMs,
               segDurMs,
@@ -400,7 +403,7 @@ export class ExportManager {
               },
             );
             segFiles.push(segOut);
-            segDurationsSec.push(segDurMs / 1000);
+            segDurationsSec.push(actualSegSec);
           }
 
           cursorSec += segDurMs / 1000;
@@ -596,22 +599,40 @@ export class ExportManager {
       sfxPath?: string | null;
       encoder: 'h264_videotoolbox' | 'libx264';
     },
-  ): Promise<void> {
+  ): Promise<number> {
     const slice = resolveSourceSlice({ filePath: masterPath, inMs, outMs: inMs + durMs, baseOffsetMs: 0 });
     const info = await probeVideo(masterPath);
+    let targetDurSec = slice.durationSec;
+    let extraHoldSec = 0;
+    if (fx?.voiceoverPath && fs.existsSync(fx.voiceoverPath)) {
+      const voDurMs = await probeAudioDurationMs(fx.voiceoverPath).catch(() => 0);
+      if (voDurMs > 0) {
+        const neededSec = voDurMs / 1000 + 0.25;
+        if (neededSec > slice.durationSec) {
+          // Never chop a voiceover sentence mid-word; gently hold tail up to +5s if raw video ended
+          extraHoldSec = Math.min(5.0, Number((neededSec - slice.durationSec).toFixed(2)));
+          targetDurSec = Number((slice.durationSec + extraHoldSec).toFixed(3));
+        }
+      }
+    }
+
     const args: string[] = ['-y', '-ss', String(slice.seekStartSec), '-t', String(slice.durationSec), '-i', slice.filePath];
     let nextInputIdx = 1;
     const filters: string[] = [];
 
-    // 1. Base video framing + film color grade
-    const baseLabel = fx?.overlayPngPath ? '[vbase]' : '[v]';
-    filters.push(this.buildVideoFramingFilter(cropMode, asset, targetW, targetH, '[0:v]', baseLabel, fx?.colorGrade));
+    // 1. Base video framing + film color grade (+ optional smooth last-frame hold if voiceover runs slightly longer)
+    const framedLabel = extraHoldSec > 0 ? '[vframed]' : (fx?.overlayPngPath ? '[vbase]' : '[v]');
+    filters.push(this.buildVideoFramingFilter(cropMode, asset, targetW, targetH, '[0:v]', framedLabel, fx?.colorGrade));
+    if (extraHoldSec > 0) {
+      const paddedLabel = fx?.overlayPngPath ? '[vbase]' : '[v]';
+      filters.push(`[vframed]tpad=stop_mode=clone:stop_duration=${extraHoldSec}${paddedLabel}`);
+    }
 
     // 2. Smooth fade-in/out vector graphic PNG overlay
     if (fx?.overlayPngPath && fs.existsSync(fx.overlayPngPath)) {
       const ovIdx = nextInputIdx++;
-      args.push('-loop', '1', '-framerate', '30', '-t', String(slice.durationSec), '-i', fx.overlayPngPath);
-      const fadeOutSt = Math.max(0.4, Number((slice.durationSec - 0.35).toFixed(2)));
+      args.push('-loop', '1', '-framerate', '30', '-t', String(targetDurSec), '-i', fx.overlayPngPath);
+      const fadeOutSt = Math.max(0.4, Number((targetDurSec - 0.35).toFixed(2)));
       filters.push(
         `[${ovIdx}:v]format=rgba,fade=t=in:st=0.05:d=0.30:alpha=1,fade=t=out:st=${fadeOutSt}:d=0.28:alpha=1[ovg]`,
         `[vbase][ovg]overlay=0:0:shortest=1,format=yuv420p[v]`,
@@ -622,13 +643,14 @@ export class ExportManager {
     let baseAudioLabel = '';
     if (!info.hasAudio || muteAudio) {
       const nullIdx = nextInputIdx++;
-      args.push('-f', 'lavfi', '-t', String(slice.durationSec), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
+      args.push('-f', 'lavfi', '-t', String(targetDurSec), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
       filters.push(`[${nullIdx}:a]anull[abase]`);
       baseAudioLabel = '[abase]';
     } else {
       const denoiseChain = fx?.denoise ? 'highpass=f=85,afftdn=nf=-22,' : '';
       const ambGain = fx?.voiceoverPath ? 'volume=0.24' : 'volume=1.0';
-      filters.push(`[0:a]${denoiseChain}${ambGain},aresample=44100,aformat=channel_layouts=stereo[abase]`);
+      const padChain = extraHoldSec > 0 ? `,apad=whole_dur=${targetDurSec}` : '';
+      filters.push(`[0:a]${denoiseChain}${ambGain},aresample=44100,aformat=channel_layouts=stereo${padChain}[abase]`);
       baseAudioLabel = '[abase]';
     }
 
@@ -659,10 +681,11 @@ export class ExportManager {
       ...buildVideoCodecArgs(fx?.encoder ?? 'libx264', '20'),
       '-r', '30', '-vsync', 'cfr',
       '-c:a', 'aac', '-ar', '44100', '-ac', '2',
-      '-t', String(slice.durationSec),
+      '-t', String(targetDurSec),
       outPath,
     );
     await runFfmpegCancellable(args, signal, (c) => { const h = this.activeExports.get(jobId); if (h) h.child = c; });
+    return targetDurSec;
   }
 
   private async renderSegmentWithOverlay(
@@ -687,10 +710,23 @@ export class ExportManager {
       sfxPath?: string | null;
       encoder: 'h264_videotoolbox' | 'libx264';
     },
-  ): Promise<void> {
+  ): Promise<number> {
     const aSlice = resolveSourceSlice({ filePath: arollPath, inMs: arollInMs, outMs: arollInMs + durMs, baseOffsetMs: 0 });
     const bSlice = resolveSourceSlice({ filePath: brollPath, inMs: brollInMs, outMs: brollInMs + durMs, baseOffsetMs: 0 });
     const aInfo = await probeVideo(arollPath);
+    let targetDurSec = aSlice.durationSec;
+    let extraHoldSec = 0;
+    if (fx?.voiceoverPath && fs.existsSync(fx.voiceoverPath)) {
+      const voDurMs = await probeAudioDurationMs(fx.voiceoverPath).catch(() => 0);
+      if (voDurMs > 0) {
+        const neededSec = voDurMs / 1000 + 0.25;
+        if (neededSec > aSlice.durationSec) {
+          extraHoldSec = Math.min(5.0, Number((neededSec - aSlice.durationSec).toFixed(2)));
+          targetDurSec = Number((aSlice.durationSec + extraHoldSec).toFixed(3));
+        }
+      }
+    }
+
     const args: string[] = [
       '-y',
       '-ss', String(aSlice.seekStartSec), '-t', String(aSlice.durationSec), '-i', aSlice.filePath,
@@ -699,13 +735,17 @@ export class ExportManager {
     let nextInputIdx = 2;
     const filters: string[] = [];
 
-    const baseLabel = fx?.overlayPngPath ? '[vbase]' : '[v]';
-    filters.push(this.buildVideoFramingFilter(brollCropMode, brollAsset, targetW, targetH, '[1:v]', baseLabel, fx?.colorGrade));
+    const framedLabel = extraHoldSec > 0 ? '[vframed]' : (fx?.overlayPngPath ? '[vbase]' : '[v]');
+    filters.push(this.buildVideoFramingFilter(brollCropMode, brollAsset, targetW, targetH, '[1:v]', framedLabel, fx?.colorGrade));
+    if (extraHoldSec > 0) {
+      const paddedLabel = fx?.overlayPngPath ? '[vbase]' : '[v]';
+      filters.push(`[vframed]tpad=stop_mode=clone:stop_duration=${extraHoldSec}${paddedLabel}`);
+    }
 
     if (fx?.overlayPngPath && fs.existsSync(fx.overlayPngPath)) {
       const ovIdx = nextInputIdx++;
-      args.push('-loop', '1', '-framerate', '30', '-t', String(aSlice.durationSec), '-i', fx.overlayPngPath);
-      const fadeOutSt = Math.max(0.4, Number((aSlice.durationSec - 0.35).toFixed(2)));
+      args.push('-loop', '1', '-framerate', '30', '-t', String(targetDurSec), '-i', fx.overlayPngPath);
+      const fadeOutSt = Math.max(0.4, Number((targetDurSec - 0.35).toFixed(2)));
       filters.push(
         `[${ovIdx}:v]format=rgba,fade=t=in:st=0.05:d=0.30:alpha=1,fade=t=out:st=${fadeOutSt}:d=0.28:alpha=1[ovg]`,
         `[vbase][ovg]overlay=0:0:shortest=1,format=yuv420p[v]`,
@@ -715,13 +755,14 @@ export class ExportManager {
     let baseAudioLabel = '';
     if (!aInfo.hasAudio || muteAudio) {
       const nullIdx = nextInputIdx++;
-      args.push('-f', 'lavfi', '-t', String(aSlice.durationSec), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
+      args.push('-f', 'lavfi', '-t', String(targetDurSec), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
       filters.push(`[${nullIdx}:a]anull[abase]`);
       baseAudioLabel = '[abase]';
     } else {
       const denoiseChain = fx?.denoise ? 'highpass=f=85,afftdn=nf=-22,' : '';
       const ambGain = fx?.voiceoverPath ? 'volume=0.24' : 'volume=1.0';
-      filters.push(`[0:a]${denoiseChain}${ambGain},aresample=44100,aformat=channel_layouts=stereo[abase]`);
+      const padChain = extraHoldSec > 0 ? `,apad=whole_dur=${targetDurSec}` : '';
+      filters.push(`[0:a]${denoiseChain}${ambGain},aresample=44100,aformat=channel_layouts=stereo${padChain}[abase]`);
       baseAudioLabel = '[abase]';
     }
 
@@ -752,10 +793,11 @@ export class ExportManager {
       ...buildVideoCodecArgs(fx?.encoder ?? 'libx264', '20'),
       '-r', '30', '-vsync', 'cfr',
       '-c:a', 'aac', '-ar', '44100', '-ac', '2',
-      '-t', String(aSlice.durationSec),
+      '-t', String(targetDurSec),
       outPath,
     );
     await runFfmpegCancellable(args, signal, (c) => { const h = this.activeExports.get(jobId); if (h) h.child = c; });
+    return targetDurSec;
   }
 }
 
@@ -1013,7 +1055,8 @@ export function exportJianyingDraft(
       });
     }
 
-    if (clip.editedText.trim()) {
+    const srtText = clip.narrationText.trim() || clip.editedText.trim();
+    if (srtText) {
       const toSrt = (ms: number): string => {
         const s = Math.floor(ms / 1000);
         const rem = ms % 1000;
@@ -1022,7 +1065,7 @@ export function exportJianyingDraft(
         const sec = s % 60;
         return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(rem).padStart(3, '0')}`;
       };
-      srtLines.push(`${idx + 1}\n${toSrt(clipStartUs / 1000)} --> ${toSrt(cursorUs / 1000)}\n${clip.editedText.trim()}\n`);
+      srtLines.push(`${idx + 1}\n${toSrt(clipStartUs / 1000)} --> ${toSrt(cursorUs / 1000)}\n${srtText}\n`);
     }
   });
 

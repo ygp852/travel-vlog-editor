@@ -36,29 +36,38 @@ function collectFontFiles(): string[] {
   return candidates.filter((p) => fs.existsSync(p));
 }
 
-function wrapLines(raw: string, maxChars: number): string[] {
+function wrapLines(raw: string, maxChars: number, maxLines = 2): string[] {
   const clean = raw.replace(/\r?\n/g, ' ').trim();
   if (!clean) return [];
   if (clean.length <= maxChars) return [clean];
 
-  // Prefer breaking cleanly at Chinese/English punctuation near the midpoint so words aren't split awkwardly
   const punctRe = /[，。！？；、,!? ]/;
-  const minBreak = Math.max(4, Math.floor(clean.length * 0.35));
-  const maxBreak = Math.min(maxChars, clean.length - 2);
-  let breakAt = -1;
-  for (let i = maxBreak; i >= minBreak; i--) {
-    if (punctRe.test(clean[i]!)) {
-      breakAt = i + 1;
+  const lines: string[] = [];
+  let rest = clean;
+  while (rest.length > 0 && lines.length < maxLines) {
+    if (rest.length <= maxChars || lines.length === maxLines - 1) {
+      lines.push(rest.slice(0, maxChars + 4).trim());
       break;
     }
+    const minBreak = Math.max(4, Math.floor(maxChars * 0.45));
+    const maxBreak = Math.min(maxChars, rest.length - 2);
+    let breakAt = -1;
+    for (let i = maxBreak; i >= minBreak; i--) {
+      if (punctRe.test(rest[i]!)) {
+        breakAt = i + 1;
+        break;
+      }
+    }
+    if (breakAt > 0) {
+      lines.push(rest.slice(0, breakAt).replace(/[，,、\s]+$/, '').trim());
+      rest = rest.slice(breakAt).trim();
+    } else {
+      const cut = Math.min(maxChars, Math.ceil(rest.length / (maxLines - lines.length)));
+      lines.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
   }
-  if (breakAt > 0) {
-    const line1 = clean.slice(0, breakAt).replace(/[，,、\s]+$/, '').trim();
-    const line2 = clean.slice(breakAt).trim().slice(0, maxChars + 2);
-    return [line1, line2].filter(Boolean);
-  }
-  const mid = Math.min(maxChars, Math.ceil(clean.length / 2));
-  return [clean.slice(0, mid), clean.slice(mid, mid + maxChars + 2)].filter(Boolean);
+  return lines.filter(Boolean);
 }
 
 /**
@@ -200,10 +209,12 @@ export function renderClipOverlayPng(opts: {
 
   // 3. Cinema-Grade Clean Subtitles in WeChat Channels Safe Zone
   if (hasSub) {
-    const subLines = wrapLines(opts.subtitleText!, isPortrait ? 18 : 26);
+    const cleanLen = opts.subtitleText!.trim().length;
+    const isLongNarration = cleanLen > (isPortrait ? 34 : 50);
+    const subLines = wrapLines(opts.subtitleText!, isPortrait ? (isLongNarration ? 20 : 18) : 26, isLongNarration ? 3 : 2);
     if (subLines.length > 0) {
-      const subFontSize = isPortrait ? 40 : 38;
-      const lineGap = isPortrait ? 54 : 50;
+      const subFontSize = isPortrait ? (isLongNarration ? 35 : 40) : 38;
+      const lineGap = isPortrait ? (isLongNarration ? 48 : 54) : 50;
       // Portrait 9:16: keep strictly above bottom 24% WeChat bar and clear of right 15% icon stack
       const centerX = isPortrait ? Math.round(W * 0.45) : Math.round(W * 0.5);
       const baseY = isPortrait ? H - 470 - (subLines.length - 1) * lineGap : H - 125 - (subLines.length - 1) * lineGap;

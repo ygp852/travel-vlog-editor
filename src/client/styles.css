@@ -650,6 +650,16 @@
   backdrop-filter: blur(6px);
 }
 
+.broll-pill-live.has-card {
+  top: auto;
+  bottom: 148px;
+  left: 12px;
+}
+
+.monitor-frame.landscape .broll-pill-live.has-card {
+  bottom: 54px;
+}
+
 /* 醒目花字与画面目标指示标签（监视器实时预览） */
 .fancy-title-overlay {
   position: absolute;
@@ -866,6 +876,34 @@
   font-size: 9.5px;
   font-weight: 700;
   opacity: 0.82;
+}
+
+/* 横屏 16:9 监视器紧凑排版（防与字幕重叠） */
+.monitor-frame.landscape .editorial-card-overlay.kind-opening_slate {
+  top: 14%;
+  width: calc(100% - 64px);
+  padding: 8px 12px;
+}
+
+.monitor-frame.landscape .editorial-card-overlay.kind-opening_slate .editorial-card-title {
+  font-size: 14px;
+}
+
+.monitor-frame.landscape .editorial-card-overlay.kind-doc_card {
+  top: 10px;
+  left: 12px;
+  right: auto;
+  max-width: 68%;
+  padding: 6px 10px 6px 11px;
+}
+
+.monitor-frame.landscape .editorial-card-overlay.kind-doc_card .editorial-card-title {
+  font-size: 11.5px;
+}
+
+.monitor-frame.landscape .editorial-card-overlay.kind-location_bar {
+  top: 10px;
+  left: 12px;
 }
 
 /* 对话制片快速回复条 */

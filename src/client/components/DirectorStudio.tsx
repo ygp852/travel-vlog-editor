@@ -154,6 +154,7 @@ export const DirectorStudio: React.FC<Props> = ({
   const [ttsAllBusy, setTtsAllBusy] = useState(false);
   const [recordingClipId, setRecordingClipId] = useState<string | null>(null);
   const [uploadVoTargetClipId, setUploadVoTargetClipId] = useState<string | null>(null);
+  const [auditioningVoClipId, setAuditioningVoClipId] = useState<string | null>(null);
   const [chatItems, setChatItems] = useState<ChatItem[]>([]);
   const [dialogHistory, setDialogHistory] = useState<Array<{ role: 'user' | 'assistant'; text: string }>>([]);
   const [pendingQuickReplies, setPendingQuickReplies] = useState<string[]>([]);
@@ -169,6 +170,7 @@ export const DirectorStudio: React.FC<Props> = ({
   const blurBgRef = useRef<HTMLVideoElement | null>(null);
   const bgmRef = useRef<HTMLAudioElement | null>(null);
   const voRef = useRef<HTMLAudioElement | null>(null);
+  const voPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
   const voFileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordChunksRef = useRef<BlobPart[]>([]);
@@ -328,8 +330,9 @@ export const DirectorStudio: React.FC<Props> = ({
   const handleSubmitInstruction = async (e?: React.FormEvent, overrideText?: string, skipClarify = false) => {
     e?.preventDefault();
     const text = (overrideText ?? instruction).trim();
-    if (!text) return;
+    if (!text || busy) return;
     setBusy(true);
+    setPendingQuickReplies([]);
     try {
       if (skipClarify) {
         await executeDirectorCut(text);
@@ -561,12 +564,64 @@ export const DirectorStudio: React.FC<Props> = ({
         voice: script.narratorVoice || 'Ethan',
       });
       await onDraftChanged(draftDetail.draft.id);
-      onToast(`已为 ${res.count} 段镜头生成 AI 纪录片旁白`);
+      if (res.count === 0 && (res.skippedUserRecordCount ?? 0) > 0) {
+        onToast(`所有旁白镜头都已保留你的真人录音（${res.skippedUserRecordCount} 段），未被覆盖`);
+      } else if ((res.skippedUserRecordCount ?? 0) > 0) {
+        onToast(`已为 ${res.count} 段生成 AI 旁白，并保留了 ${res.skippedUserRecordCount} 段你的真人录音`);
+      } else {
+        onToast(`已为 ${res.count} 段镜头生成 AI 纪录片旁白`);
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : '批量配旁白失败');
     } finally {
       setTtsAllBusy(false);
     }
+  };
+
+  const handleAuditionClipVo = (clip: ScriptClip) => {
+    if (!clip.voiceoverRelPath) return;
+    if (auditioningVoClipId === clip.clipId && voPreviewAudioRef.current) {
+      voPreviewAudioRef.current.pause();
+      setAuditioningVoClipId(null);
+      return;
+    }
+    videoRef.current?.pause();
+    bgmRef.current?.pause();
+    voRef.current?.pause();
+    setPlaying(false);
+    setAuditioningBgm(false);
+    if (voPreviewAudioRef.current) {
+      voPreviewAudioRef.current.pause();
+    }
+    const url = `/media/voiceover/${albumDetail.album.id}/${encodeURIComponent(clip.voiceoverRelPath.split('/').pop() || '')}`;
+    const audio = new Audio(url);
+    voPreviewAudioRef.current = audio;
+    setAuditioningVoClipId(clip.clipId);
+    audio.onended = () => setAuditioningVoClipId(null);
+    audio.onerror = () => {
+      setAuditioningVoClipId(null);
+      onToast('试听旁白失败，请检查音量或重新生成');
+    };
+    void audio.play().catch(() => {
+      setAuditioningVoClipId(null);
+      onToast('浏览器阻止了音频播放，请再点一次试听');
+    });
+  };
+
+  const handleClearClipVo = async (clipIdx: number) => {
+    if (!script) return;
+    if (voPreviewAudioRef.current) {
+      voPreviewAudioRef.current.pause();
+      setAuditioningVoClipId(null);
+    }
+    const next: ScriptContent = JSON.parse(JSON.stringify(script)) as ScriptContent;
+    const target = next.clips[clipIdx];
+    if (!target) return;
+    target.voiceoverRelPath = null;
+    target.voiceoverSource = 'none';
+    target.manuallyEdited = true;
+    await persistScriptMutation(next, `移除旁白配音：${target.title || target.clipId}`);
+    onToast('已移除该段旁白配音，恢复原片声音');
   };
 
   const handleToggleRecordClipVo = async (clip: ScriptClip) => {
@@ -770,6 +825,16 @@ export const DirectorStudio: React.FC<Props> = ({
     }
     if (bgmRef.current && bgmRef.current.duration > 0) {
       try { bgmRef.current.currentTime = clamped % bgmRef.current.duration; } catch { /* ignore */ }
+    }
+    if (voRef.current && idx === safeSliceIdx && voRef.current.readyState >= 1) {
+      try {
+        if (offsetInSlice < voRef.current.duration) {
+          voRef.current.currentTime = offsetInSlice;
+          if (isPlayingRef.current) void voRef.current.play().catch(() => {});
+        } else {
+          voRef.current.pause();
+        }
+      } catch { /* ignore */ }
     }
   };
 
@@ -1112,7 +1177,9 @@ export const DirectorStudio: React.FC<Props> = ({
           )}
 
           {activeClip?.brollOverlays[0] && (
-            <div className="broll-pill-live">盖画面 · {activeClip.brollOverlays[0].assetLabel}</div>
+            <div className={`broll-pill-live ${activeClip?.graphicCard?.title ? 'has-card' : ''}`}>
+              盖画面 · {activeClip.brollOverlays[0].assetLabel}
+            </div>
           )}
 
           {activeClip?.graphicCard?.title ? (
@@ -1434,9 +1501,27 @@ export const DirectorStudio: React.FC<Props> = ({
                     <span className="narration-label">
                       旁白解说
                       {clip.voiceoverRelPath && (
-                        <em className={`vo-badge ${clip.voiceoverSource === 'user_record' ? 'is-user' : 'is-ai'}`}>
-                          {clip.voiceoverSource === 'user_record' ? '✓ 真人旁白' : '✓ AI旁白'}
-                        </em>
+                        <>
+                          <em className={`vo-badge ${clip.voiceoverSource === 'user_record' ? 'is-user' : 'is-ai'}`}>
+                            {clip.voiceoverSource === 'user_record' ? '✓ 真人旁白' : '✓ AI旁白'}
+                          </em>
+                          <button
+                            type="button"
+                            className="btn-subtle"
+                            style={{ height: 20, fontSize: 10.5, padding: '0 6px' }}
+                            onClick={() => handleAuditionClipVo(clip)}
+                          >
+                            {auditioningVoClipId === clip.clipId ? '停听' : '▶ 试听'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-subtle"
+                            style={{ height: 20, fontSize: 10.5, padding: '0 6px', color: 'var(--ink-muted)' }}
+                            onClick={() => void handleClearClipVo(idx)}
+                          >
+                            删音
+                          </button>
+                        </>
                       )}
                     </span>
                     <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
@@ -1582,7 +1667,6 @@ export const DirectorStudio: React.FC<Props> = ({
         ref={voFileInputRef}
         type="file"
         accept="audio/*"
-        capture="user"
         style={{ display: 'none' }}
         onChange={(e) => void handleVoiceoverFileSelected(e)}
       />

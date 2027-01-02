@@ -187,7 +187,7 @@ export async function startAlbumIndexingJob(
   db.updateAlbumStatus(albumId, 'indexing');
 
   // Fire async pipeline
-  void runIndexPipeline(db, config, albumId, jobId, targets, estimate.estimatedCostCny);
+  void runIndexPipeline(db, config, albumId, jobId, targets, estimate.estimatedCostCny, Boolean(options.reanalyzeVisuals));
   return { status: 'started', jobId };
 }
 
@@ -198,6 +198,7 @@ async function runIndexPipeline(
   jobId: string,
   targets: ReturnType<StudioDatabase['listMediaAssets']>,
   estimatedCostCny: number,
+  reanalyzeVisuals = false,
 ): Promise<void> {
   const dataDir = config.getDataDir();
   const secrets = config.getSecrets();
@@ -235,82 +236,86 @@ async function runIndexPipeline(
     try {
       db.updateJob(jobId, { stage: `处理 ${asset.filename}（${completed + 1}/${targets.length}）` });
 
-      // 1. Check companion .LRF (RULE-03)
-      const masterDir = path.dirname(masterAbs);
-      const base = path.basename(masterAbs, path.extname(masterAbs)).toLowerCase();
-      let lrfPath: string | null = null;
-      for (const entry of fs.readdirSync(masterDir)) {
-        if (path.extname(entry).toLowerCase() === '.lrf' && path.basename(entry, path.extname(entry)).toLowerCase() === base) {
-          lrfPath = path.join(masterDir, entry);
-          break;
-        }
-      }
-
-      const masterInfo = await probeVideo(masterAbs);
-      const proxyRel = `proxies/${albumId}/${asset.id}.mp4`;
+      const proxyRel = asset.proxyRelPath || `proxies/${albumId}/${asset.id}.mp4`;
       const proxyAbs = path.join(dataDir, proxyRel);
-      const audioRel = `proxies/${albumId}/${asset.id}.mp3`;
+      const audioRel = asset.audioRelPath || `proxies/${albumId}/${asset.id}.mp3`;
       const audioAbs = path.join(dataDir, audioRel);
 
-      let lrfStatus: 'reused' | 'fallback_audio' | 'fallback_proxy' | 'none' = 'none';
-      let audioSource = masterAbs;
+      // Fast-path for "深度重扫多帧": reuse existing 480p proxy & ASR transcript, jump straight to Step 4 multi-frame VL!
+      const skipProxyAndAsr = reanalyzeVisuals && fs.existsSync(proxyAbs) && fs.statSync(proxyAbs).size > 1024;
+      if (!skipProxyAndAsr) {
+        // 1. Check companion .LRF (RULE-03)
+        const masterDir = path.dirname(masterAbs);
+        const base = path.basename(masterAbs, path.extname(masterAbs)).toLowerCase();
+        let lrfPath: string | null = null;
+        for (const entry of fs.readdirSync(masterDir)) {
+          if (path.extname(entry).toLowerCase() === '.lrf' && path.basename(entry, path.extname(entry)).toLowerCase() === base) {
+            lrfPath = path.join(masterDir, entry);
+            break;
+          }
+        }
 
-      if (lrfPath) {
-        const lrfCheck = await validateLrfCompanion(masterInfo, lrfPath);
-        if (lrfCheck.usable) {
-          await copyLrfAsProxy(lrfPath, proxyAbs);
-          lrfStatus = 'reused';
-          audioSource = proxyAbs;
-        } else if (lrfCheck.lrfInfo && !lrfCheck.lrfInfo.hasAudio) {
-          await copyLrfAsProxy(lrfPath, proxyAbs);
-          lrfStatus = 'fallback_audio';
-          audioSource = masterAbs;
+        const masterInfo = await probeVideo(masterAbs);
+        let lrfStatus: 'reused' | 'fallback_audio' | 'fallback_proxy' | 'none' = 'none';
+        let audioSource = masterAbs;
+
+        if (lrfPath) {
+          const lrfCheck = await validateLrfCompanion(masterInfo, lrfPath);
+          if (lrfCheck.usable) {
+            await copyLrfAsProxy(lrfPath, proxyAbs);
+            lrfStatus = 'reused';
+            audioSource = proxyAbs;
+          } else if (lrfCheck.lrfInfo && !lrfCheck.lrfInfo.hasAudio) {
+            await copyLrfAsProxy(lrfPath, proxyAbs);
+            lrfStatus = 'fallback_audio';
+            audioSource = masterAbs;
+          } else {
+            await generateProxy480p(masterAbs, proxyAbs);
+            lrfStatus = 'fallback_proxy';
+            audioSource = masterAbs;
+          }
         } else {
           await generateProxy480p(masterAbs, proxyAbs);
-          lrfStatus = 'fallback_proxy';
+          lrfStatus = 'none';
           audioSource = masterAbs;
         }
-      } else {
-        await generateProxy480p(masterAbs, proxyAbs);
-        lrfStatus = 'none';
-        audioSource = masterAbs;
-      }
 
-      // 2. Local physical quality pre-filter (zero API cost)
-      const qualityFlag = asset.rescuedByUser ? 'ok' : await detectPhysicalQuality(proxyAbs, asset.durationMs);
-      const hasExtractedAudio = masterInfo.hasAudio ? await extractAudioMp3(audioSource, audioAbs) : false;
+        // 2. Local physical quality pre-filter (zero API cost)
+        const qualityFlag = asset.rescuedByUser ? 'ok' : await detectPhysicalQuality(proxyAbs, asset.durationMs);
+        const hasExtractedAudio = masterInfo.hasAudio ? await extractAudioMp3(audioSource, audioAbs) : false;
 
-      db.updateMediaAsset(asset.id, {
-        proxyRelPath: proxyRel,
-        audioRelPath: hasExtractedAudio ? audioRel : null,
-        lrfStatus,
-        qualityFlag,
-      });
-
-      if (qualityFlag !== 'ok') {
-        // Rejected bad clip: do NOT spend cloud vision/ASR quota!
-        db.updateMediaAsset(asset.id, { indexStatus: 'done', errorMsg: null });
-        completed += 1;
-        db.updateJob(jobId, {
-          completedItems: completed,
-          progress: Math.round((completed / targets.length) * 100),
+        db.updateMediaAsset(asset.id, {
+          proxyRelPath: proxyRel,
+          audioRelPath: hasExtractedAudio ? audioRel : null,
+          lrfStatus,
+          qualityFlag,
         });
-        continue;
-      }
 
-      // 3. A-roll ASR (direct audio upload)
-      if (hasExtractedAudio) {
-        const asrSegments = await transcribeAudioDirect(audioAbs, asset.durationMs, secrets);
-        db.replaceTranscriptSegments(
-          asset.id,
-          asrSegments.map((s) => ({
-            startMs: s.startMs,
-            endMs: s.endMs,
-            text: s.text,
-            wordsJson: JSON.stringify(s.words),
-            isSilence: s.isSilence,
-          })),
-        );
+        if (qualityFlag !== 'ok') {
+          // Rejected bad clip: do NOT spend cloud vision/ASR quota!
+          db.updateMediaAsset(asset.id, { indexStatus: 'done', errorMsg: null });
+          completed += 1;
+          db.updateJob(jobId, {
+            completedItems: completed,
+            progress: Math.round((completed / targets.length) * 100),
+          });
+          continue;
+        }
+
+        // 3. A-roll ASR (direct audio upload)
+        if (hasExtractedAudio) {
+          const asrSegments = await transcribeAudioDirect(audioAbs, asset.durationMs, secrets);
+          db.replaceTranscriptSegments(
+            asset.id,
+            asrSegments.map((s) => ({
+              startMs: s.startMs,
+              endMs: s.endMs,
+              text: s.text,
+              wordsJson: JSON.stringify(s.words),
+              isSilence: s.isSilence,
+            })),
+          );
+        }
       }
 
       // 4. V2 Dense multi-frame Keyframe & Vision tagging (3-8 frames per clip for real action-level editing)

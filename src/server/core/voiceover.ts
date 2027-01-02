@@ -5,7 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { NarratorVoice } from '../../shared/schema.js';
 import type { StoredSecrets } from '../config.js';
-import { getFfmpegBin, probeVideo } from './media.js';
+import { getFfmpegBin, probeAudioDurationMs } from './media.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -59,8 +59,8 @@ export async function synthesizeBailianVoiceover(opts: {
   const absOut = path.join(opts.dataDir, relPath);
 
   if (fs.existsSync(absOut) && fs.statSync(absOut).size > 1000) {
-    const info = await probeVideo(absOut).catch(() => ({ durationMs: 3000 }));
-    return { voiceoverRelPath: relPath, durationMs: Math.max(800, info.durationMs) };
+    const durMs = await probeAudioDurationMs(absOut).catch(() => 3000);
+    return { voiceoverRelPath: relPath, durationMs: Math.max(800, durMs) };
   }
 
   const models = ['qwen3-tts-flash', 'qwen-tts'];
@@ -109,8 +109,8 @@ export async function synthesizeBailianVoiceover(opts: {
       } finally {
         try { if (fs.existsSync(tmpWav)) fs.unlinkSync(tmpWav); } catch { /* ignore */ }
       }
-      const info = await probeVideo(absOut).catch(() => ({ durationMs: 3000 }));
-      return { voiceoverRelPath: relPath, durationMs: Math.max(800, info.durationMs) };
+      const durMs = await probeAudioDurationMs(absOut).catch(() => 3000);
+      return { voiceoverRelPath: relPath, durationMs: Math.max(800, durMs) };
     }
     lastError = payload.message || payload.code || `HTTP ${res.status}`;
     if (res.status === 401 || res.status === 403) break;
@@ -137,8 +137,8 @@ export async function synthesizeBailianVoiceover(opts: {
     try { if (fs.existsSync(tmpWav)) fs.unlinkSync(tmpWav); } catch { /* ignore */ }
   }
 
-  const info = await probeVideo(absOut).catch(() => ({ durationMs: 3000 }));
-  return { voiceoverRelPath: relPath, durationMs: Math.max(800, info.durationMs) };
+  const durMs = await probeAudioDurationMs(absOut).catch(() => 3000);
+  return { voiceoverRelPath: relPath, durationMs: Math.max(800, durMs) };
 }
 
 export async function saveUserVoiceoverRecording(opts: {
@@ -183,6 +183,6 @@ export async function saveUserVoiceoverRecording(opts: {
     try { if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn); } catch { /* ignore */ }
   }
 
-  const info = await probeVideo(absOut).catch(() => ({ durationMs: 3000 }));
-  return { voiceoverRelPath: relPath, durationMs: Math.max(800, info.durationMs) };
+  const durMs = await probeAudioDurationMs(absOut).catch(() => 3000);
+  return { voiceoverRelPath: relPath, durationMs: Math.max(800, durMs) };
 }

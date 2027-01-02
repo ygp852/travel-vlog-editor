@@ -166,7 +166,7 @@ export const api = {
       { method: 'POST', body: JSON.stringify(payload) },
     ),
   generateAllTts: (draftId: string, payload: { voice?: string }) =>
-    req<{ ok: boolean; count: number; version: DraftDetail['version'] }>(
+    req<{ ok: boolean; count: number; skippedUserRecordCount?: number; version: DraftDetail['version'] }>(
       `/api/drafts/${draftId}/tts-all`,
       { method: 'POST', body: JSON.stringify(payload) },
     ),

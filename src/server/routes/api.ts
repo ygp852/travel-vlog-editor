@@ -299,6 +299,11 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
       }
 
       const changedFiles = (await runGit(['diff', '--name-only', 'HEAD', 'origin/master'])).stdout;
+      // Avoid pull failure if local npm previously auto-touched package-lock.json
+      const localDirty = (await runGit(['diff', '--name-only'])).stdout.trim().split('\n').filter(Boolean);
+      if (localDirty.length === 1 && localDirty[0] === 'package-lock.json') {
+        await runGit(['checkout', '--', 'package-lock.json']);
+      }
       await runGit(['pull', '--ff-only', 'origin', 'master']);
 
       if (changedFiles.includes('package.json')) {
@@ -487,6 +492,32 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
     return c.json({ ok: true, voices: NARRATOR_VOICES });
   });
 
+  // Helper: naturally extend clip out-point up to raw asset duration so voiceover is never clipped mid-sentence
+  const fitClipToVoiceoverDuration = (
+    db: StudioDatabase,
+    albumId: string,
+    clip: { assetId: string; sourceInMs: number; sourceOutMs: number; keepRanges: Array<{ startMs: number; endMs: number }> },
+    voiceoverDurationMs: number,
+  ) => {
+    const asset = db.listMediaAssets(albumId).find((a) => a.id === clip.assetId);
+    const maxAssetMs = asset?.durationMs ?? 0;
+    const neededDurMs = Math.max(800, voiceoverDurationMs + 350);
+    if (clip.keepRanges.length > 0) {
+      const curTotal = clip.keepRanges.reduce((s, r) => s + Math.max(0, r.endMs - r.startMs), 0);
+      if (curTotal < neededDurMs && maxAssetMs > 0) {
+        const last = clip.keepRanges[clip.keepRanges.length - 1]!;
+        const extra = neededDurMs - curTotal;
+        last.endMs = Math.min(maxAssetMs, Math.round(last.endMs + extra));
+        clip.sourceOutMs = Math.max(clip.sourceOutMs, last.endMs);
+      }
+    } else {
+      const curDur = Math.max(0, clip.sourceOutMs - clip.sourceInMs);
+      if (curDur < neededDurMs && maxAssetMs > 0) {
+        clip.sourceOutMs = Math.min(maxAssetMs, Math.round(clip.sourceInMs + neededDurMs));
+      }
+    }
+  };
+
   app.post('/api/drafts/:draftId/clips/:clipId/tts', async (c) => {
     const db = ctx.getDb();
     const draftId = c.req.param('draftId');
@@ -515,6 +546,7 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
       clip.voiceoverRelPath = result.voiceoverRelPath;
       clip.voiceoverSource = 'ai_tts';
       clip.manuallyEdited = true;
+      fitClipToVoiceoverDuration(db, draft.albumId, clip, result.durationMs);
       next.narratorVoice = voice;
       const saved = db.appendScriptVersion(draftId, `AI 旁白配音：${clip.title || clipId}`, next);
       return c.json({ ok: true, voiceoverRelPath: result.voiceoverRelPath, durationMs: result.durationMs, version: saved });
@@ -534,8 +566,14 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
     const voice = NarratorVoiceSchema.catch(next.narratorVoice || 'Ethan').parse(body.voice ?? next.narratorVoice);
     next.narratorVoice = voice;
     let count = 0;
+    let skippedUserRecordCount = 0;
     try {
       for (const clip of next.clips) {
+        // Protect user's own voice recordings from accidental overwrite!
+        if (clip.voiceoverSource === 'user_record' && clip.voiceoverRelPath) {
+          skippedUserRecordCount += 1;
+          continue;
+        }
         const text = (clip.narrationText || '').trim();
         if (!text) continue;
         const result = await synthesizeBailianVoiceover({
@@ -549,13 +587,17 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
         clip.voiceoverRelPath = result.voiceoverRelPath;
         clip.voiceoverSource = 'ai_tts';
         if (!clip.editedText.trim()) clip.editedText = text;
+        fitClipToVoiceoverDuration(db, draft.albumId, clip, result.durationMs);
         count += 1;
       }
       if (count === 0) {
-        return c.json({ ok: false, error: '当前剧本还没有旁白文案，请先让 AI 导演帮你写旁白稿' }, 400);
+        if (skippedUserRecordCount > 0) {
+          return c.json({ ok: true, count: 0, skippedUserRecordCount, version: latest });
+        }
+        return c.json({ ok: false, error: '当前剧本还没有旁白文案，请先让 AI 导演写一版解说旁白，或在右侧镜头里点「+ 写旁白」' }, 400);
       }
       const saved = db.appendScriptVersion(draftId, `一键生成全片 AI 旁白（${count} 段）`, next);
-      return c.json({ ok: true, count, version: saved });
+      return c.json({ ok: true, count, skippedUserRecordCount, version: saved });
     } catch (err) {
       return c.json({ ok: false, error: err instanceof Error ? err.message : '批量配音失败' }, 400);
     }
@@ -588,6 +630,7 @@ export function createApiApp(ctx: ServerRuntimeContext): Hono {
       clip.voiceoverRelPath = res.voiceoverRelPath;
       clip.voiceoverSource = 'user_record';
       clip.manuallyEdited = true;
+      fitClipToVoiceoverDuration(db, draft.albumId, clip, res.durationMs);
       const saved = db.appendScriptVersion(draftId, `真人录制旁白：${clip.title || clipId}`, next);
       return c.json({ ok: true, voiceoverRelPath: res.voiceoverRelPath, durationMs: res.durationMs, version: saved });
     } catch (err) {

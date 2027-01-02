@@ -99,6 +99,27 @@ export async function probeVideo(filePath: string): Promise<VideoProbeInfo> {
 }
 
 /**
+ * Probes an audio-only file (MP3 / WAV / M4A / WebM) and returns its exact duration in milliseconds.
+ */
+export async function probeAudioDurationMs(filePath: string): Promise<number> {
+  const { stdout } = await execFileAsync(
+    getFfprobeBin(),
+    ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+    { timeout: 15000, maxBuffer: 2 * 1024 * 1024 },
+  );
+  const parsed = JSON.parse(stdout) as {
+    format?: { duration?: string };
+    streams?: Array<{ codec_type?: string; duration?: string }>;
+  };
+  const aStream = (parsed.streams ?? []).find((s) => s.codec_type === 'audio');
+  const durSec = Number(parsed.format?.duration ?? aStream?.duration ?? '0');
+  if (!Number.isFinite(durSec) || durSec <= 0) {
+    throw new Error('无法读取有效音频时长');
+  }
+  return Math.round(durSec * 1000);
+}
+
+/**
  * RULE-03: Validate DJI companion .LRF file has valid audio track & duration diff <= 500ms.
  */
 export async function validateLrfCompanion(
