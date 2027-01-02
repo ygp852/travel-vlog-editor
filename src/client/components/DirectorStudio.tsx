@@ -115,6 +115,7 @@ export const DirectorStudio: React.FC<Props> = ({
   const [playing, setPlaying] = useState(false);
   const [auditioningBgm, setAuditioningBgm] = useState(false);
   const [musicLibOpen, setMusicLibOpen] = useState(false);
+  const [placingSpotlightIdx, setPlacingSpotlightIdx] = useState<{ clipIdx: number; spotIdx: number } | null>(null);
   const [editingClipId, setEditingClipId] = useState<string | null>(null);
   const [chatItems, setChatItems] = useState<ChatItem[]>([]);
   const [pendingConflict, setPendingConflict] = useState<{
@@ -423,6 +424,25 @@ export const DirectorStudio: React.FC<Props> = ({
     if (!script) return;
     const next: ScriptContent = { ...script, ...patch };
     await persistScriptMutation(next, '更新全局成片设置');
+  };
+
+  const handlePlaceSpotlightClick = async (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!placingSpotlightIdx || !script) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.min(0.92, Math.max(0.08, (e.clientX - rect.left) / rect.width));
+    const y = Math.min(0.76, Math.max(0.14, (e.clientY - rect.top) / rect.height));
+    const next: ScriptContent = JSON.parse(JSON.stringify(script)) as ScriptContent;
+    const targetClip = next.clips[placingSpotlightIdx.clipIdx];
+    const targetSpot = targetClip?.spotlights?.[placingSpotlightIdx.spotIdx];
+    if (targetClip && targetSpot) {
+      targetSpot.x = Number(x.toFixed(3));
+      targetSpot.y = Number(y.toFixed(3));
+      targetSpot.locatedByVision = true;
+      targetClip.manuallyEdited = true;
+      setPlacingSpotlightIdx(null);
+      await persistScriptMutation(next, `微调指示点位置：${targetSpot.label}`);
+      onToast(`已将「${targetSpot.label}」指示点移到你点击的位置`);
+    }
   };
 
   // Resolve active display asset (upper B-roll overlay if present, else main clip)
@@ -752,7 +772,11 @@ export const DirectorStudio: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className={`monitor-frame ${(script?.aspectRatio ?? aspect) === '16:9' ? 'landscape' : ''}`}>
+        <div
+          className={`monitor-frame ${(script?.aspectRatio ?? aspect) === '16:9' ? 'landscape' : ''}`}
+          style={placingSpotlightIdx ? { cursor: 'crosshair', outline: '2px solid #f59e0b' } : undefined}
+          onClick={(e) => { if (placingSpotlightIdx) void handlePlaceSpotlightClick(e); }}
+        >
           {proxyUrl ? (
             <>
               {activeClip?.cropMode === 'blur_fit' && (
@@ -816,6 +840,30 @@ export const DirectorStudio: React.FC<Props> = ({
 
           {activeClip?.brollOverlays[0] && (
             <div className="broll-pill-live">盖画面 · {activeClip.brollOverlays[0].assetLabel}</div>
+          )}
+
+          {activeClip?.fancyTitle?.text && (
+            <div className={`fancy-title-overlay style-${activeClip.fancyTitle.style || 'banner_yellow'}`}>
+              {activeClip.fancyTitle.style === 'location_pill' ? `📍 ${activeClip.fancyTitle.text}` : activeClip.fancyTitle.text}
+            </div>
+          )}
+
+          {activeClip?.spotlights && activeClip.spotlights.map((sp, spIdx) => (
+            <div
+              key={`${sp.label}-${spIdx}`}
+              className="spotlight-pin"
+              style={{ left: `${Math.round(sp.x * 100)}%`, top: `${Math.round(sp.y * 100)}%` }}
+              title="点「调位置」后轻点画面可移动此指示点"
+            >
+              <span className="spotlight-tag">↓ {sp.label}</span>
+              <span className="spotlight-dot" />
+            </div>
+          ))}
+
+          {placingSpotlightIdx && (
+            <div className="spotlight-place-hint">
+              轻点画面中目标的位置即可移动指示点
+            </div>
           )}
 
           <div className="safe-guide-right" aria-hidden="true"><span /><span /><span /></div>
@@ -1028,6 +1076,32 @@ export const DirectorStudio: React.FC<Props> = ({
                     ) : (
                       <span style={{ color: 'var(--ink-secondary)', fontSize: 13 }}>[纯画面空镜] {clip.title}</span>
                     )}
+                  </div>
+                )}
+
+                {(clip.fancyTitle?.text || (clip.spotlights && clip.spotlights.length > 0)) && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                    {clip.fancyTitle?.text && (
+                      <span style={{ fontSize: 11.5, fontWeight: 700, padding: '2px 8px', borderRadius: 6, background: '#fef3c7', color: '#92400e' }}>
+                        花字：{clip.fancyTitle.text}
+                      </span>
+                    )}
+                    {clip.spotlights?.map((sp, spIdx) => (
+                      <button
+                        key={`${sp.label}-${spIdx}`}
+                        type="button"
+                        className="btn-subtle"
+                        style={{ height: 22, fontSize: 11, background: '#fef9c3', borderColor: '#f59e0b', color: '#854d0e' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          jumpToClip(idx);
+                          setPlacingSpotlightIdx({ clipIdx: idx, spotIdx: spIdx });
+                          onToast(`请直接点击监视器画面里「${sp.label}」所在位置`);
+                        }}
+                      >
+                        ◉ 指向「{sp.label}」· 调位置
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>

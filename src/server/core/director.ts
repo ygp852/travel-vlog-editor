@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   ScriptContentSchema,
   type AspectRatio,
@@ -11,7 +13,7 @@ import {
 } from '../../shared/schema.js';
 import type { StoredSecrets } from '../config.js';
 import type { StudioDatabase } from '../db.js';
-import { callDirectorLlmJson } from './ai.js';
+import { callDirectorLlmJson, locateSubjectInKeyframe } from './ai.js';
 import { BUILTIN_TRACKS, listAllMusicTracks } from './music.js';
 
 export function computeClipEffectiveDurationMs(clip: ScriptClip): number {
@@ -83,7 +85,9 @@ export function computeScriptDiff(before: ScriptContent, after: ScriptContent): 
         oldClip.cropMode !== newClip.cropMode ||
         oldClip.muteVideoOnly !== newClip.muteVideoOnly ||
         JSON.stringify(oldClip.keepRanges) !== JSON.stringify(newClip.keepRanges) ||
-        JSON.stringify(oldClip.brollOverlays) !== JSON.stringify(newClip.brollOverlays);
+        JSON.stringify(oldClip.brollOverlays) !== JSON.stringify(newClip.brollOverlays) ||
+        JSON.stringify(oldClip.fancyTitle ?? null) !== JSON.stringify(newClip.fancyTitle ?? null) ||
+        JSON.stringify(oldClip.spotlights ?? []) !== JSON.stringify(newClip.spotlights ?? []);
       if (changedCore) {
         replacedCount += 1;
         bullets.push(`调整段落「${newClip.title || newClip.clipId}」`);
@@ -185,6 +189,8 @@ function buildFallbackScriptFromAssets(
       muteVideoOnly: false,
       originalText: a.transcriptText || '',
       editedText: a.transcriptText || '',
+      fancyTitle: null,
+      spotlights: [],
       cropMode: 'face_center',
       brollOverlays,
       alternatives: alts,
@@ -248,6 +254,78 @@ function resolveValidTrackId(
   return (requestedId && validIds.has(requestedId)) ? requestedId : (currentId && validIds.has(currentId) ? currentId : tracks[0]!.id);
 }
 
+const COPYRIGHT_SONG_RE = /周杰伦|林俊杰|陈奕迅|邓紫棋|薛之谦|五月天|毛不易|王菲|张杰|李荣浩|告五人|汪苏泷|刀郎|凤凰传奇|狮子王|泰坦尼克|千与千寻|宫崎骏|久石让|权力的游戏|星际穿越|汉斯季默|孤勇者|稻香|晴天|七里香|夜曲|青花瓷|告白气球|花海|原唱|原声|主题曲|电影配乐|《[^》]{1,20}》/;
+
+function detectMissingCopyrightRequest(
+  instruction: string,
+  tracks: Array<{ id: string; title: string }>,
+): string | null {
+  if (!/(音乐|配乐|歌|原声|主题曲|BGM|bgm|曲子|周杰伦|狮子王)/.test(instruction)) return null;
+  const matchedExisting = tracks.find(
+    (t) => instruction.includes(t.title.replace(/（自添加）$/, '')) || instruction.includes(t.id),
+  );
+  if (matchedExisting) return null;
+  const m = instruction.match(COPYRIGHT_SONG_RE);
+  if (m) return m[0];
+  return null;
+}
+
+async function resolveSpotlightCoordinates(
+  db: StudioDatabase,
+  clips: ScriptClip[],
+  secrets: StoredSecrets,
+  dataDir?: string,
+): Promise<ScriptClip[]> {
+  if (!dataDir || !secrets.multimodalApiKey) return clips;
+  const cache = new Map<string, { found: boolean; x: number; y: number }>();
+  const out: ScriptClip[] = [];
+  for (const clip of clips) {
+    if (!clip.spotlights || clip.spotlights.length === 0) {
+      out.push(clip);
+      continue;
+    }
+    const visuals = db.listVisualSegments(clip.assetId);
+    const kfRel = visuals.find((v) => v.keyframeRelPath)?.keyframeRelPath ?? null;
+    const kfAbs = kfRel ? path.join(dataDir, kfRel) : '';
+    const updatedSpots = [];
+    for (const sp of clip.spotlights) {
+      if (sp.locatedByVision || !kfAbs || !fs.existsSync(kfAbs)) {
+        updatedSpots.push(sp);
+        continue;
+      }
+      const query = (sp.targetQuery || sp.label).trim();
+      const cacheKey = `${clip.assetId}:${query}`;
+      let loc = cache.get(cacheKey);
+      if (!loc) {
+        loc = await locateSubjectInKeyframe(kfAbs, query, secrets);
+        cache.set(cacheKey, loc);
+      }
+      updatedSpots.push({
+        ...sp,
+        x: loc.x,
+        y: loc.y,
+        locatedByVision: true,
+      });
+    }
+    out.push({ ...clip, spotlights: updatedSpots });
+  }
+  return out;
+}
+
+const CAPABILITY_BOUNDARY_RULES = `【诚实边界与真实可控能力——严禁忽悠用户！】
+你只能通过返回 JSON 字段控制以下 7 项真实渲染能力：
+1. 选镜头排序（clips）、裁切入出点（sourceInMs/sourceOutMs）、删减句子（editedText/keepRanges）
+2. 上层盖空镜（brollOverlays）
+3. 横竖屏切换（aspectRatio: 9:16 或 16:9）、构图（cropMode: face_center 或 blur_fit）
+4. 底部字幕开关（subtitleEnabled）与改字（editedText）
+5. 醒目花字/标题贴纸（每个 clip 可选设置 fancyTitle: {"text":"10字内醒目花字","style":"banner_yellow|location_pill|cinematic_top"}）
+6. 画面目标指示标签/指认动物或人物（每个 clip 可选设置 spotlights: [{"label":"野生麋鹿","targetQuery":"麋鹿","x":0.5,"y":0.45,"locatedByVision":false}]；后台视觉模型会自动看画面精确定位坐标并画指示圆点+箭头）
+7. 切换「可用配乐曲库」里真实存在的曲目（musicTrackId），或切换为净音留空（musicMode: "clean"）
+
+【绝对禁止嘴炮规则】：
+- 如果用户点名了版权歌手、热门流行歌或电影原声（如周杰伦、狮子王等），且「可用配乐曲库」里没有同名文件：绝对禁止假装“已匹配某某风格音乐”去敷衍用户！必须把 musicMode 设为 "clean"（净音留空），并在 directorNote 开头老实说明：「本地曲库没有该版权原曲，已为你切为净音留空；导出发视频号时可直接搜索原曲配乐，或点下方「搜免费曲库 → 上传本地音乐」导入你自己的 MP3。」
+- 如果用户要求了当前引擎不支持的特效（如电影LUT调色、慢动作变速、美颜磨皮、逐帧动态跟踪贴纸），必须在 directorNote 里直接老实说明该项暂不支持，绝不假装已经完成。`;
+
 export async function generateInitialScript(
   db: StudioDatabase,
   albumId: string,
@@ -280,8 +358,9 @@ export async function generateInitialScript(
   }));
 
   const systemPrompt = `你是旅拍视频 AI 导演。基于素材场记库输出严格合法的 JSON 分镜剧本，必须只引用库里存在的 assetId，且 musicTrackId 必须严格从可用配乐曲库的 id 中选择。
+${CAPABILITY_BOUNDARY_RULES}
 JSON 结构：{
-  "directorNote": "2-3句大白话剪辑思路",
+  "directorNote": "2-3句大白话剪辑思路（诚实汇报实际做了什么、哪些不支持）",
   "targetDurationSec": 数值,
   "aspectRatio": "${opts.aspectRatio}",
   "musicMode": "${opts.musicMode}",
@@ -300,6 +379,8 @@ JSON 结构：{
     "sourceOutMs": 整数毫秒,
     "originalText": "原口播",
     "editedText": "口播字幕",
+    "fancyTitle": null,
+    "spotlights": [],
     "cropMode": "face_center|blur_fit",
     "brollOverlays": [{"overlayId":"ov-1","assetId":"空镜ID","assetLabel":"画面说明","offsetMs":0,"durationMs":3000,"sourceInMs":0,"sourceOutMs":3000,"cropMode":"face_center"}],
     "alternatives": [{"assetId":"备选ID","label":"备选说明","sourceInMs":0,"sourceOutMs":3000,"sceneType":"场景"}]
@@ -341,8 +422,15 @@ JSON 结构：{
     if (cleanClips.length === 0) {
       return buildFallbackScriptFromAssets(usable, opts);
     }
+    const groundedClips = await resolveSpotlightCoordinates(db, cleanClips, secrets, opts.dataDir);
+    const missingSong = detectMissingCopyrightRequest(opts.instruction, availableTracks);
+    if (missingSong) {
+      const honestPrefix = `【诚实提醒】受版权限制，本地曲库里没有「${missingSong}」原曲，不拿替代曲糊弄你——已自动切为「净音留空」，导出后发微信视频号可直接搜原曲，或点下方「搜免费曲库 → 上传本地音乐」导入你自己的 MP3。`;
+      const note = validated.directorNote.includes('没有') ? validated.directorNote : `${honestPrefix}\n${validated.directorNote}`;
+      return { ...validated, musicMode: 'clean', directorNote: note, clips: groundedClips };
+    }
     const resolvedTrackId = resolveValidTrackId(validated.musicTrackId, undefined, opts.instruction, availableTracks);
-    return { ...validated, musicTrackId: resolvedTrackId, clips: cleanClips };
+    return { ...validated, musicTrackId: resolvedTrackId, clips: groundedClips };
   } catch {
     return buildFallbackScriptFromAssets(usable, opts);
   }
@@ -363,10 +451,13 @@ export async function reviseScriptWithInstruction(
   const availableTracks = dataDir ? listAllMusicTracks(dataDir) : BUILTIN_TRACKS;
 
   const systemPrompt = `你是旅拍视频 AI 导演。根据用户语音改稿指令，对现有剧本 JSON 进行精准增量修改，保持未改段落原有的 clipId、originClipId、initialDurationMs 与 manuallyEdited 字段不变。
-规则：
-1. 如果用户要求更换配乐/调整音乐风格，必须把 musicMode 设为 "builtin" 且将 musicTrackId 改为「可用配乐曲库」中与当前不同且最贴合需求的真实 id，并更新 musicReason 与 directorNote（说明换成了哪首曲子）。
-2. 如果用户要求关闭配乐/净音，将 musicMode 设为 "clean"。
-3. 只返回修改后的完整合法 JSON。`;
+${CAPABILITY_BOUNDARY_RULES}
+改稿细则：
+1. 若用户要求加花字/大标题/地点标签：请直接给对应 clip 填上 fancyTitle: {"text":"简短醒目中文","style":"banner_yellow|location_pill|cinematic_top"}；若要求去掉花字则设为 null。
+2. 若用户要求“把画面里的动物/麋鹿/水牛/建筑/人物指出来或标出来”：请给包含该画面的 clip 填上 spotlights: [{"label":"野生麋鹿","targetQuery":"麋鹿","x":0.5,"y":0.45,"locatedByVision":false}]（后台视觉模型会自动精确定位真实像素坐标）。
+3. 若用户点名具体版权原曲（如周杰伦、狮子王等）且「可用配乐曲库」中没有该曲：严禁假装换了“某某风格音乐”！必须将 musicMode 设为 "clean" 并在 directorNote 中如实告知。
+4. 若用户要求从现有曲库换风格（且未点名不存在的版权曲）：必须把 musicMode 设为 "builtin" 且将 musicTrackId 改为「可用配乐曲库」中的真实 id。
+5. 只返回修改后的完整合法 JSON。`;
   const userPrompt = `修改指令：${instruction}
 可用配乐曲库（musicTrackId 必须严格从此列表选择）：${JSON.stringify(availableTracks.map((t) => ({ id: t.id, title: t.title, mood: t.mood, bpm: t.bpm })))}
 当前剧本：${JSON.stringify(current)}
@@ -392,14 +483,28 @@ export async function reviseScriptWithInstruction(
         };
       });
     if (cleanClips.length > 0) {
-      const resolvedTrackId = resolveValidTrackId(validated.musicTrackId, current.musicTrackId, instruction, availableTracks);
-      const wantsMusicChange = /换.*(配乐|音乐|曲|歌)|改.*(配乐|音乐|曲|歌)|别用这首|换一首/.test(instruction) && !/关掉|关闭|不要|去掉|净音/.test(instruction);
-      candidate = {
-        ...validated,
-        musicMode: wantsMusicChange ? 'builtin' : validated.musicMode,
-        musicTrackId: resolvedTrackId,
-        clips: cleanClips,
-      };
+      const groundedClips = await resolveSpotlightCoordinates(db, cleanClips, secrets, dataDir);
+      const missingSong = detectMissingCopyrightRequest(instruction, availableTracks);
+      if (missingSong) {
+        const honestPrefix = `【诚实提醒】受版权限制，本地曲库里没有「${missingSong}」原曲，绝不拿其他曲子假装“某某风格”糊弄你——已自动切为「净音留空」，导出后在微信视频号发布页可直接搜原曲套用，或点下方「搜免费曲库 → 上传本地音乐」传你自己的 MP3。`;
+        const note = validated.directorNote.includes('没有') ? validated.directorNote : `${honestPrefix}\n${validated.directorNote}`;
+        candidate = {
+          ...validated,
+          musicMode: 'clean',
+          musicTrackId: current.musicTrackId,
+          directorNote: note,
+          clips: groundedClips,
+        };
+      } else {
+        const resolvedTrackId = resolveValidTrackId(validated.musicTrackId, current.musicTrackId, instruction, availableTracks);
+        const wantsMusicChange = /换.*(配乐|音乐|曲|歌)|改.*(配乐|音乐|曲|歌)|别用这首|换一首/.test(instruction) && !/关掉|关闭|不要|去掉|净音/.test(instruction);
+        candidate = {
+          ...validated,
+          musicMode: wantsMusicChange ? 'builtin' : validated.musicMode,
+          musicTrackId: resolvedTrackId,
+          clips: groundedClips,
+        };
+      }
     }
   } catch {
     candidate = null;

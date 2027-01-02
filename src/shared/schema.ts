@@ -39,6 +39,24 @@ export const AlternativeShotSchema = z.object({
 });
 export type AlternativeShot = z.infer<typeof AlternativeShotSchema>;
 
+export const FancyTitleStyleSchema = z.enum(['banner_yellow', 'location_pill', 'cinematic_top']);
+export type FancyTitleStyle = z.infer<typeof FancyTitleStyleSchema>;
+
+export const FancyTitleSchema = z.object({
+  text: z.string().min(1),
+  style: FancyTitleStyleSchema.default('banner_yellow'),
+});
+export type FancyTitle = z.infer<typeof FancyTitleSchema>;
+
+export const SpotlightCalloutSchema = z.object({
+  label: z.string().min(1),
+  targetQuery: z.string().default(''),
+  x: z.number().min(0.08).max(0.92).default(0.5),
+  y: z.number().min(0.14).max(0.76).default(0.45),
+  locatedByVision: z.boolean().default(false),
+});
+export type SpotlightCallout = z.infer<typeof SpotlightCalloutSchema>;
+
 export const ScriptClipSchema = z.object({
   clipId: z.string().min(1),
   originClipId: z.string().min(1),
@@ -52,6 +70,8 @@ export const ScriptClipSchema = z.object({
   muteVideoOnly: z.boolean().default(false),
   originalText: z.string().default(''),
   editedText: z.string().default(''),
+  fancyTitle: FancyTitleSchema.nullable().optional(),
+  spotlights: z.array(SpotlightCalloutSchema).default([]),
   cropMode: CropModeSchema.default('face_center'),
   brollOverlays: z.array(BrollOverlaySchema).default([]),
   alternatives: z.array(AlternativeShotSchema).default([]),

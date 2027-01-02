@@ -106,6 +106,8 @@ export function seedInitialChineseSample(db: StudioDatabase): void {
         muteVideoOnly: false,
         originalText: '刚上鱼子西观景台的时候，风直接把我帽子吹飞了。本来以为今天白跑一趟，满天全是厚云。',
         editedText: '刚上鱼子西观景台的时候，风直接把我帽子吹飞了。本来以为今天白跑一趟，满天全是厚云。',
+        fancyTitle: { text: '川西鱼子西 · 强风预警', style: 'banner_yellow' },
+        spotlights: [],
         cropMode: 'face_center',
         brollOverlays: [],
         alternatives: [{ assetId: a2.id, label: 'DJI_0084 · 日照金山全景', sourceInMs: 0, sourceOutMs: 8000, sceneType: '风景' }],
@@ -129,6 +131,8 @@ export function seedInitialChineseSample(db: StudioDatabase): void {
         muteVideoOnly: false,
         originalText: '结果等了二十分钟，云突然一下散开了！整个贡嘎雪山一瞬间全被夕阳染成金红色。',
         editedText: '结果等了二十分钟，云突然一下散开了！整个贡嘎雪山一瞬间全被夕阳染成金红色。',
+        fancyTitle: { text: '鱼子西 · 日照金山', style: 'location_pill' },
+        spotlights: [{ label: '贡嘎雪山主峰', targetQuery: '雪山', x: 0.56, y: 0.42, locatedByVision: true }],
         cropMode: 'face_center',
         brollOverlays: [{
           overlayId: 'ov-1',

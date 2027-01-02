@@ -354,6 +354,61 @@ export async function analyzeKeyframeBase64(
   }
 }
 
+const LocateSubjectSchema = z.object({
+  found: z.boolean().default(false),
+  x: z.number().min(0.08).max(0.92).default(0.5),
+  y: z.number().min(0.14).max(0.76).default(0.45),
+});
+
+/**
+ * On-demand single-keyframe grounding via Alibaba Bailian VL model (~1000 tokens per call, cached on clip).
+ * Used only when the user explicitly asks to point out an animal/object/person in the frame.
+ */
+export async function locateSubjectInKeyframe(
+  jpgPath: string,
+  targetQuery: string,
+  secrets: StoredSecrets,
+): Promise<{ found: boolean; x: number; y: number }> {
+  if (!secrets.multimodalApiKey || !fs.existsSync(jpgPath)) {
+    return { found: false, x: 0.5, y: 0.45 };
+  }
+  const b64 = fs.readFileSync(jpgPath).toString('base64');
+  const client = createOpenAIClient(secrets.multimodalApiKey, secrets.multimodalBaseUrl);
+  try {
+    const res = await client.chat.completions.create({
+      model: secrets.multimodalVlModel || 'qwen-vl-max',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `请在这张旅拍画面中找出「${targetQuery}」的中心位置。仅返回合法 JSON：{"found":true或false,"x":0.08到0.92的小数,"y":0.14到0.76的小数}（x=0最左、1最右；y=0最上、1最下）。`,
+            },
+            {
+              type: 'image_url',
+              image_url: { url: `data:image/jpeg;base64,${b64}` },
+            },
+          ],
+        },
+      ],
+      max_tokens: 96,
+    });
+    const text = res.choices[0]?.message?.content ?? '{}';
+    const match = text.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(match ? match[0] : '{}') as Record<string, unknown>;
+    const rawX = Number(parsed.x);
+    const rawY = Number(parsed.y);
+    return LocateSubjectSchema.parse({
+      found: Boolean(parsed.found),
+      x: Number.isFinite(rawX) ? Math.min(0.92, Math.max(0.08, rawX)) : 0.5,
+      y: Number.isFinite(rawY) ? Math.min(0.76, Math.max(0.14, rawY)) : 0.45,
+    });
+  } catch {
+    return { found: false, x: 0.5, y: 0.45 };
+  }
+}
+
 export async function callDirectorLlmJson(
   systemPrompt: string,
   userPrompt: string,

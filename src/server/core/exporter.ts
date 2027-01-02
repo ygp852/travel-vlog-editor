@@ -225,6 +225,8 @@ export class ExportManager {
     try {
       const segFiles: string[] = [];
       const subtitleItems: Array<{ startSec: number; endSec: number; text: string }> = [];
+      const fancyTitleItems: Array<{ startSec: number; endSec: number; text: string; style: 'banner_yellow' | 'location_pill' | 'cinematic_top' }> = [];
+      const spotlightItems: Array<{ startSec: number; endSec: number; label: string; x: number; y: number }> = [];
       let cursorSec = 0;
 
       for (let i = 0; i < script.clips.length; i++) {
@@ -322,6 +324,27 @@ export class ExportManager {
             text: clip.editedText.trim(),
           });
         }
+        if (clip.fancyTitle?.text?.trim() && cursorSec > clipStartCursor) {
+          fancyTitleItems.push({
+            startSec: clipStartCursor,
+            endSec: cursorSec,
+            text: clip.fancyTitle.text.trim(),
+            style: clip.fancyTitle.style ?? 'banner_yellow',
+          });
+        }
+        if (clip.spotlights && clip.spotlights.length > 0 && cursorSec > clipStartCursor) {
+          for (const sp of clip.spotlights) {
+            if (sp.label.trim()) {
+              spotlightItems.push({
+                startSec: clipStartCursor,
+                endSec: cursorSec,
+                label: sp.label.trim(),
+                x: sp.x,
+                y: sp.y,
+              });
+            }
+          }
+        }
       }
 
       if (signal.aborted) throw new Error('EXPORT_CANCELLED');
@@ -341,11 +364,20 @@ export class ExportManager {
         (c) => { const h = this.activeExports.get(jobId); if (h) h.child = c; },
       );
 
-      // Build ASS subtitle file in WeChat Channels safe zone (RULE-08)
+      // Build ASS subtitle + fancy title + spotlight overlay file in WeChat Channels safe zone (RULE-08)
       let assPath: string | null = null;
-      if (script.subtitleEnabled && subtitleItems.length > 0) {
+      if ((script.subtitleEnabled && subtitleItems.length > 0) || fancyTitleItems.length > 0 || spotlightItems.length > 0) {
         assPath = path.join(tempDir, 'subs.ass');
-        fs.writeFileSync(assPath, buildSafeZoneAss(subtitleItems, script.aspectRatio), 'utf8');
+        fs.writeFileSync(
+          assPath,
+          buildSafeZoneAss(
+            script.subtitleEnabled ? subtitleItems : [],
+            script.aspectRatio,
+            fancyTitleItems,
+            spotlightItems,
+          ),
+          'utf8',
+        );
       }
 
       const exportDir = path.join(dataDir, 'exports', albumId);
@@ -538,6 +570,8 @@ export class ExportManager {
 export function buildSafeZoneAss(
   items: Array<{ startSec: number; endSec: number; text: string }>,
   aspectRatio: '9:16' | '16:9',
+  fancyTitles: Array<{ startSec: number; endSec: number; text: string; style: 'banner_yellow' | 'location_pill' | 'cinematic_top' }> = [],
+  spotlights: Array<{ startSec: number; endSec: number; label: string; x: number; y: number }> = [],
 ): string {
   const playResX = aspectRatio === '9:16' ? 1080 : 1920;
   const playResY = aspectRatio === '9:16' ? 1920 : 1080;
@@ -546,6 +580,7 @@ export function buildSafeZoneAss(
   const marginR = aspectRatio === '9:16' ? 180 : 120;
   const marginV = aspectRatio === '9:16' ? 460 : 108;
   const maxChars = aspectRatio === '9:16' ? 14 : 22;
+  const fancyMarginV = aspectRatio === '9:16' ? 190 : 72;
 
   const formatAssTime = (sec: number): string => {
     const totalCs = Math.max(0, Math.round(sec * 100));
@@ -557,8 +592,11 @@ export function buildSafeZoneAss(
     return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
   };
 
+  const escapeAssText = (raw: string): string =>
+    raw.replace(/\r?\n/g, ' ').replace(/[{}]/g, '').trim();
+
   const wrapChinese = (raw: string, limit: number): string => {
-    const cleaned = raw.replace(/\r?\n/g, ' ').trim();
+    const cleaned = escapeAssText(raw);
     const lines: string[] = [];
     for (let i = 0; i < cleaned.length; i += limit) {
       lines.push(cleaned.slice(i, i + limit));
@@ -572,6 +610,8 @@ export function buildSafeZoneAss(
       ? 'Microsoft YaHei'
       : 'Noto Sans SC';
 
+  // ASS colors use &HAABBGGRR format:
+  // Yellow text/box: &H0022D3EE (warm amber-gold BGR), Dark ink: &H00181411, Deep teal box: &H206E760F
   const header = `[Script Info]
 ScriptType: v4.00+
 PlayResX: ${playResX}
@@ -581,13 +621,42 @@ WrapStyle: 2
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,${fontName},${fontSize},&H00FFFFFF,&H00FFFFFF,&H00141414,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,${marginL},${marginR},${marginV},1
+Style: FancyYellow,${fontName},${aspectRatio === '9:16' ? 66 : 58},&H00181411,&H00181411,&H0018C9FA,&H0018C9FA,-1,0,0,0,100,100,2,0,3,14,0,8,64,64,${fancyMarginV},1
+Style: FancyLocation,${fontName},${aspectRatio === '9:16' ? 48 : 44},&H00FFFFFF,&H00FFFFFF,&H20445510,&H20445510,-1,0,0,0,100,100,1,0,3,12,0,8,64,64,${fancyMarginV},1
+Style: FancyCinematic,${fontName},${aspectRatio === '9:16' ? 72 : 64},&H006CE0FF,&H006CE0FF,&H00141414,&H90000000,-1,0,0,0,100,100,4,0,1,4,2,8,64,64,${fancyMarginV},1
+Style: SpotlightTag,${fontName},${aspectRatio === '9:16' ? 42 : 38},&H00FFFFFF,&H00FFFFFF,&H28181411,&H28181411,-1,0,0,0,100,100,1,0,3,10,0,5,32,32,32,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`;
 
-  const lines = items.map(
-    (it) => `Dialogue: 0,${formatAssTime(it.startSec)},${formatAssTime(it.endSec)},Default,,0,0,0,,${wrapChinese(it.text, maxChars)}`,
-  );
+  const lines: string[] = [];
+  for (const it of items) {
+    lines.push(`Dialogue: 0,${formatAssTime(it.startSec)},${formatAssTime(it.endSec)},Default,,0,0,0,,${wrapChinese(it.text, maxChars)}`);
+  }
+  for (const ft of fancyTitles) {
+    const styleName =
+      ft.style === 'location_pill'
+        ? 'FancyLocation'
+        : ft.style === 'cinematic_top'
+          ? 'FancyCinematic'
+          : 'FancyYellow';
+    const prefix = ft.style === 'location_pill' ? '📍 ' : '';
+    lines.push(
+      `Dialogue: 1,${formatAssTime(ft.startSec)},${formatAssTime(ft.endSec)},${styleName},,0,0,0,,{\\fad(180,180)}${prefix}${wrapChinese(ft.text, 12)}`,
+    );
+  }
+  for (const sp of spotlights) {
+    const px = Math.round(Math.min(0.88, Math.max(0.12, sp.x)) * playResX);
+    const py = Math.round(Math.min(0.75, Math.max(0.16, sp.y)) * playResY);
+    const tagY = Math.max(96, py - (aspectRatio === '9:16' ? 76 : 56));
+    // Layer 2: glowing anchor dot at exact subject coordinates + pointer label directly above it
+    lines.push(
+      `Dialogue: 2,${formatAssTime(sp.startSec)},${formatAssTime(sp.endSec)},SpotlightTag,,0,0,0,,{\\an5\\pos(${px},${py})\\bord0\\shad0\\fs${aspectRatio === '9:16' ? 40 : 34}\\c&H0018C9FA&\\fad(150,150)}◉`,
+    );
+    lines.push(
+      `Dialogue: 3,${formatAssTime(sp.startSec)},${formatAssTime(sp.endSec)},SpotlightTag,,0,0,0,,{\\an2\\pos(${px},${tagY})\\fad(150,150)}↓ ${escapeAssText(sp.label).slice(0, 14)}`,
+    );
+  }
   return `${header}\n${lines.join('\n')}\n`;
 }
 
