@@ -374,12 +374,12 @@ export class ExportManager {
       if (script.musicMode === 'builtin') {
         const bgmPath = await ensureTrackFile(dataDir, script.musicTrackId);
         finalArgs.push('-stream_loop', '-1', '-i', bgmPath);
-        // Normalize voice to -14 LUFS and BGM to -20 LUFS (audible on phone speakers),
-        // then smoothly duck BGM when voice is active without halving levels (normalize=0).
+        // Normalize voice/ambient to -15 LUFS and BGM to -16 LUFS, then gently duck BGM only on loud speech
+        // (threshold=0.12, ratio=2.2) so outdoor wind never crushes BGM into silence!
         filterParts.push(
-          `[0:a]loudnorm=I=-14:TP=-1.5:LRA=11,asplit=2[voice_sc][voice_mix]`,
-          `[1:a]loudnorm=I=-20:TP=-2:LRA=9[bgm]`,
-          `[bgm][voice_sc]sidechaincompress=threshold=0.04:ratio=4:attack=30:release=350[bgm_duck]`,
+          `[0:a]loudnorm=I=-15:TP=-1.5:LRA=11,asplit=2[voice_sc][voice_mix]`,
+          `[1:a]loudnorm=I=-16:TP=-2:LRA=9[bgm]`,
+          `[bgm][voice_sc]sidechaincompress=threshold=0.12:ratio=2.2:attack=40:release=400:knee=4[bgm_duck]`,
           `[voice_mix][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]`,
         );
       } else {

@@ -98,6 +98,7 @@ export const DirectorStudio: React.FC<Props> = ({
   const [listening, setListening] = useState(false);
   const [busy, setBusy] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [auditioningBgm, setAuditioningBgm] = useState(false);
   const [editingClipId, setEditingClipId] = useState<string | null>(null);
   const [chatItems, setChatItems] = useState<ChatItem[]>([]);
   const [pendingConflict, setPendingConflict] = useState<{
@@ -381,29 +382,52 @@ export const DirectorStudio: React.FC<Props> = ({
   useEffect(() => {
     const audio = bgmRef.current;
     if (!audio) return;
-    audio.volume = 0.32;
-    if (!playing || effectiveMusicMode !== 'builtin' || !bgmUrl) {
+    audio.volume = 0.65;
+    if ((!playing && !auditioningBgm) || effectiveMusicMode !== 'builtin' || !bgmUrl) {
       audio.pause();
     } else {
       void audio.play().catch(() => {
         // Browser autoplay policy fallback
       });
     }
-  }, [playing, effectiveMusicMode, bgmUrl]);
+  }, [playing, auditioningBgm, effectiveMusicMode, bgmUrl]);
 
   const togglePlay = () => {
     if (!videoRef.current) return;
     if (videoRef.current.paused) {
+      setAuditioningBgm(false);
+      videoRef.current.volume = effectiveMusicMode === 'builtin' ? 0.8 : 1.0;
       void videoRef.current.play();
       if (bgmRef.current && effectiveMusicMode === 'builtin' && bgmUrl) {
-        bgmRef.current.volume = 0.32;
-        void bgmRef.current.play().catch(() => {});
+        bgmRef.current.volume = 0.65;
+        void bgmRef.current.play().catch(() => {
+          onToast('当前手机内置浏览器不支持同时播两轨，请点「导出成片」后收听完整混音效果');
+        });
       }
       setPlaying(true);
     } else {
       videoRef.current.pause();
       bgmRef.current?.pause();
       setPlaying(false);
+    }
+  };
+
+  const toggleAuditionBgm = () => {
+    const audio = bgmRef.current;
+    if (!audio || !bgmUrl) return;
+    if (auditioningBgm) {
+      audio.pause();
+      setAuditioningBgm(false);
+    } else {
+      videoRef.current?.pause();
+      setPlaying(false);
+      audio.volume = 0.8;
+      audio.currentTime = 0;
+      void audio.play().then(() => {
+        setAuditioningBgm(true);
+      }).catch(() => {
+        onToast('试听失败，请检查手机是否静音');
+      });
     }
   };
 
@@ -658,10 +682,20 @@ export const DirectorStudio: React.FC<Props> = ({
               )}
             </div>
             <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+              {effectiveMusicMode === 'builtin' && bgmUrl && (
+                <button
+                  type="button"
+                  className="audio-mode-btn"
+                  onClick={toggleAuditionBgm}
+                >
+                  {auditioningBgm ? '停试听' : '试听配乐'}
+                </button>
+              )}
               <button
                 className="audio-mode-btn"
                 onClick={() => {
                   const nextMode: MusicMode = (script?.musicMode ?? musicMode) === 'builtin' ? 'clean' : 'builtin';
+                  setAuditioningBgm(false);
                   if (script) void handleToggleGlobal({ musicMode: nextMode });
                   else setMusicMode(nextMode);
                 }}
